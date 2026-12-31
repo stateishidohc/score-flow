@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>譜めくりいらず</title>
+<meta name="theme-color" content="#21463f">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="譜めくりいらず">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<section id="v-list" class="view">
+  <header><h1>譜めくりいらず</h1><span class="grow"></span>
+    <button id="restore">読み込む</button><button id="backup">書き出す</button></header>
+  <main>
+    <div class="row"><button id="add" class="primary">楽譜画像から曲を追加</button><button id="paste">コピーした画像を貼り付け</button></div>
+    <ul id="songs"></ul>
+    <div id="empty" class="note"><p>まだ曲がありません。楽譜のJPEGをページ順に選ぶと、段と小節を自動で見つけます。</p><button id="sample">サンプル曲で試す</button></div>
+    <p class="fine">楽譜はこの端末の中だけに保存され、外部には送信されません。別のタブレットへ移すときや控えには「書き出す」を使ってください。</p>
+  </main>
+</section>
+
+<section id="v-edit" class="view" hidden>
+  <header><button id="back">戻る</button><input id="title" aria-label="曲名"><button id="play" class="primary">演奏する</button></header>
+  <div class="edit">
+    <aside>
+      <fieldset><legend>テンポ</legend>
+        <div class="row"><button data-bpm="-1" aria-label="遅く">−</button><input id="bpm" type="number" inputmode="numeric" min="20" max="300" aria-label="1分あたりの拍数"><button data-bpm="1" aria-label="速く">＋</button><button id="tap">タップで測る</button></div>
+        <label>1小節の拍数 <select id="beats"><option value="2">2（2/4・6/8）</option><option value="3">3（3/4・9/8）</option><option value="4">4（4/4・12/8）</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select></label>
+        <label>演奏前のカウント <select id="count"><option value="1">1小節</option><option value="2">2小節</option><option value="4">4小節</option></select></label>
+        <label>メトロノーム <select id="metro"><option value="count">カウントだけ鳴らす</option><option value="on">ずっと鳴らす</option><option value="off">鳴らさない</option></select></label>
+      </fieldset>
+      <fieldset><legend>演奏順</legend>
+        <p class="fine">楽譜に出ている小節番号で指定します。先に小節線を直してください。</p>
+        <ol id="order"></ol>
+        <div class="row"><button id="o-rep">繰り返し</button><button id="o-ds">D.C.・D.S.</button><button id="o-add">区間を足す</button><button id="o-reset">最初に戻す</button></div>
+        <form id="o-form" hidden></form>
+        <p id="summary" class="sum"></p>
+      </fieldset>
+      <fieldset><legend>拍数が違う小節</legend>
+        <p class="fine">弱起や、途中だけ2/4になる小節があれば登録します。</p>
+        <ul id="odd"></ul><button id="odd-add">小節を足す</button>
+      </fieldset>
+      <fieldset><legend>楽譜</legend>
+        <div class="row"><button id="pg-add">ページを足す</button><button id="del" class="danger">この曲を削除</button></div>
+      </fieldset>
+    </aside>
+    <div id="pages"></div>
+  </div>
+  <div id="sysbar" hidden><span id="sysname"></span>
+    <button data-bars="-1">小節を減らす</button><button data-bars="1">小節を増やす</button><button id="sys-del" class="danger">段を削除</button><button id="sys-close">閉じる</button></div>
+</section>
+
+<section id="v-play" class="view" hidden>
+  <div id="stage"></div>
+  <div id="count-in" hidden aria-live="off"></div>
+  <footer>
+    <button id="p-exit">終了</button><button id="p-top">最初から</button><button id="p-prev">前の段</button>
+    <button id="p-go" class="primary">スタート</button><button id="p-next">次の段</button>
+    <span class="tempo"><button id="p-slow" aria-label="遅く">−</button><b id="p-bpm"></b><button id="p-fast" aria-label="速く">＋</button></span>
+    <span id="p-pos"></span>
+    <label class="slots">表示 <select id="p-slots" aria-label="表示する段数"><option value="0">自動</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+  </footer>
+  <div id="p-bar"><i></i></div>
+</section>
+<div id="toast" role="status" hidden></div>
+<input id="file" type="file" accept="image/*" multiple hidden>
+<input id="file-backup" type="file" accept=".json,application/json" hidden>
+<script src="js/core.js"></script><script src="js/store.js"></script><script src="js/play.js"></script><script src="js/app.js"></script>
+</body>
+</html>
