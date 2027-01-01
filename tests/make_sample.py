@@ -2,7 +2,7 @@
 import random, os
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-random.seed(4)
+random.seed(4); TRUTH = []
 W, H = 1654, 2339
 def font(s): return ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", s)
 REP = {3: 'start', 8: 'end'}  # 反復記号のある小節
@@ -31,7 +31,7 @@ def page(title, counts, start):
                 d.line((nx+8, ny, nx+8, ny-3.5*g) if up else (nx-8, ny, nx-8, ny+3.5*g), fill=0, width=2)
                 s = random.randint(0, 5); fy = ty + s*t
                 d.rectangle((nx-8, fy-9, nx+8, fy+9), fill=255)
-                d.text((nx, fy), str(random.randint(0, 9)), font=font(22), anchor="mm", fill=0)
+                v = random.randint(0, 9); TRUTH.append([bar-1, k, s, v]); d.text((nx, fy), str(v), font=font(22), anchor="mm", fill=0)
                 d.line((nx, ty+5*t+12, nx, ty+5*t+38), fill=0, width=2)
             for (a, c) in ((y, y+4*g), (ty, ty+5*t)): d.line((x+bw, a, x+bw, c), fill=0, width=3)
         for b in range(n):
@@ -49,6 +49,7 @@ def page(title, counts, start):
 a, n = page("Practice Phrase", [4, 4, 3, 4, 4], 1)
 b, _ = page("", [4, 3, 4], n)
 a.save("sample/sample-1.jpg", quality=85); b.save("sample/sample-2.jpg", quality=85)
+import json; json.dump(TRUTH, open('tests/sample-truth.json', 'w'))
 # スマホ撮影を模した画像: 傾き・影・ぼけ・ノイズ
 p = a.rotate(1.4, fillcolor=235, resample=Image.BICUBIC).filter(ImageFilter.GaussianBlur(1))
 sh = Image.linear_gradient("L").rotate(90).resize((W, H)).point(lambda v: 110 + v*145//255)

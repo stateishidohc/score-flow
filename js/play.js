@@ -2,7 +2,7 @@
 const Player = (() => {
   const $ = id => document.getElementById(id);
   const SWAP = 0.3; // 段の3割まで弾いたら、弾き終えた場所を先の段に差し替える
-  let song, steps, total, pages, slots, slotH, shown, playing, base, t0, raf, ac, nextClick, gate = 0, lock, opened = false, gen = 0;
+  let song, steps, total, pages, slots, slotH, shown, playing, base, t0, raf, ac, nextClick, gate = 0, events = [], nextEv = 0, acOff = null, lock, opened = false, gen = 0;
   const mod = (a, n) => ((a % n) + n) % n;
   const now = () => performance.now() / 1000;
   const beatNow = () => playing ? base + (now() - t0) * song.bpm / 60 : base;
@@ -11,6 +11,7 @@ const Player = (() => {
     const my = ++gen;
     song = s;
     ({ steps, totalBeats: total } = Core.buildSteps(song));
+    events = Notes.events(song, steps); sound();
     pages = {};
     const target = Math.min(1900, Math.max(screen.width, screen.height) * (window.devicePixelRatio || 1));
     for (const p of song.pages) {
@@ -89,15 +90,30 @@ const Player = (() => {
 
   function loop() { if (!opened) return; update(); if (playing) { clicks(); raf = requestAnimationFrame(loop); } }
 
+  // お手本のギター
+  function sound() { const b = $("p-snd"); b.setAttribute("aria-pressed", !!song.guitar); b.textContent = song.guitar ? "お手本 入" : "お手本 切"; }
+  // 画面の時計と音の時計の差は一度だけ測り、発音の間隔が揺れないようにする
+  function when(beat, b, spb) {
+    const d = ac.currentTime - now(); if (acOff === null || Math.abs(d - acOff) > 0.04) acOff = d;
+    return Math.max(ac.currentTime, acOff + now() + (beat - b) * spb);
+  }
+  function strum(b, spb) {
+    while (nextEv < events.length && events[nextEv].beat < b - 0.1) nextEv++;
+    while (nextEv < events.length && (events[nextEv].beat - b) * spb < 0.12) { const e = events[nextEv++]; if (song.guitar) Notes.fire(ac, when(e.beat, b, spb), e); }
+  }
+  const rewind = at => { Guitar.stop(); nextEv = events.findIndex(e => e.beat >= at - 1e-6); if (nextEv < 0) nextEv = events.length; };
+
   function clicks() {
-    if (!ac || ac.state !== "running" || song.metro === "off") return;
+    if (!ac || ac.state !== "running") return;
     const b = beatNow(), spb = 60 / song.bpm;
+    strum(b, spb);
+    if (song.metro === "off") return;
     if (nextClick < b - 0.5) nextClick = Math.ceil(b); // 裏から戻ったとき、過ぎた拍は鳴らさない
     while ((nextClick - b) * spb < 0.12) {
       const k = nextClick++;
       if (k >= total || (k >= gate && song.metro !== "on")) continue;
       const strong = k < gate ? mod(k - gate, song.beats) === 0 : steps[Core.locate(steps, k).step].measures.some(m => m.start === k);
-      const t = ac.currentTime + Math.max(0, (k - b) * spb), o = ac.createOscillator(), g = ac.createGain();
+      const t = when(k, b, spb), o = ac.createOscillator(), g = ac.createGain();
       o.frequency.value = strong ? 1500 : 1000; g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
       o.connect(g).connect(ac.destination); o.start(t); o.stop(t + 0.06);
     }
@@ -105,23 +121,32 @@ const Player = (() => {
 
   function start() {
     if (base >= total) base = 0;
-    try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (e) { ac = null; }
+    try { ac = Guitar.context(); Guitar.prepare(ac, events.flatMap(e => e.notes.map(n => n.midi))); } catch (e) { ac = null; }
     // 途中からの再開も小節の頭に戻り、カウントを入れて始める
     const L = Core.locate(steps, Math.max(0, base)), at = steps[L.step].measures[L.measure].start;
     gate = at; base = at - (song.count || 1) * song.beats; // gate より前はカウント
-    playing = true; t0 = now(); nextClick = Math.ceil(base); keepAwake();
+    rewind(at); acOff = null; playing = true; t0 = now(); nextClick = Math.ceil(base); keepAwake();
     cancelAnimationFrame(raf); loop();
   }
-  function pause() { base = gate = Math.max(gate, beatNow()); playing = false; update(); }
-  function seek(b) { base = gate = Math.min(Math.max(0, b), total); t0 = now(); nextClick = Math.ceil(base); update(); }
+  function pause() { base = gate = Math.max(gate, beatNow()); playing = false; Guitar.stop(); update(); }
+  function seek(b) { base = gate = Math.min(Math.max(0, b), total); t0 = now(); nextClick = Math.ceil(base); rewind(base); update(); }
   function move(d) { const L = Core.locate(steps, Math.max(gate, beatNow())); const k = Math.min(steps.length - 1, Math.max(0, L.step + d)); seek(steps[k].start); }
   function tempo(d) { const b = beatNow(); song.bpm = Math.min(300, Math.max(20, song.bpm + d)); base = b; t0 = now(); Store.saveSong(song); update(); }
 
   async function keepAwake() {
     try { if (opened && navigator.wakeLock && document.visibilityState === "visible" && (!lock || lock.released)) lock = await navigator.wakeLock.request("screen"); } catch (e) { /* 非対応・省電力時 */ }
   }
-  function close() { gen++; opened = playing = false; cancelAnimationFrame(raf); if (lock) lock.release().catch(() => {}); lock = null; pages = {}; $("stage").textContent = ""; if (ac) ac.suspend(); }
+  function close() { gen++; opened = playing = false; cancelAnimationFrame(raf); Guitar.stop(); if (lock) lock.release().catch(() => {}); lock = null; pages = {}; $("stage").textContent = ""; if (ac) ac.suspend(); }
 
+  $("p-snd").onclick = async () => {
+    if (!song.guitar && !Notes.has(song)) {
+      if (playing) pause();
+      if (!await App.readNotes(song)) return;
+      if (!opened) return; events = Notes.events(song, steps);
+    }
+    song.guitar = !song.guitar; if (!song.guitar) Guitar.stop(); else if (ac) Guitar.prepare(ac, events.flatMap(e => e.notes.map(n => n.midi)));
+    sound(); Store.saveSong(song);
+  };
   $("p-go").onclick = () => playing ? pause() : start();
   $("p-top").onclick = () => { playing = false; seek(0); };
   $("p-prev").onclick = () => move(-1); $("p-next").onclick = () => move(1);

@@ -64,7 +64,32 @@ const Importer = (() => {
     const systems = Core.detectSystems(a.bin, a.w, a.h).map(s => ({ ...s, page: page.id }));
     if (texts && texts.length) Core.marksFromText(texts, systems).forEach(m => systems[m.sys].marks.push({ type: m.type, x: m.x, auto: true }));
     c.width = c.height = 0;
-    return { page, systems };
+    return { page, systems, skew };
+  }
+
+  // 1ページ分のTAB譜を読み取り、段ごとの音を返す。段や小節線を手で直してあってもよい
+  async function readNotes(blob, meta, systems) {
+    const im = await loadImage(blob), iw = im.naturalWidth, ih = im.naturalHeight, full = canvas(iw, ih);
+    full.getContext("2d").drawImage(im, 0, 0);
+    const a = analyse(full), found = Core.detectSystems(a.bin, a.w, a.h).filter(d => d.tab), G = 20;
+    const res = systems.map(s => {
+      const d = found.find(v => { const m = (v.tab.top + v.tab.bottom) / 2; return m > s.top && m < s.bottom; });
+      if (!d) return null;
+      const gap = (d.tab.bottom - d.tab.top) * ih / 5, k = G / gap, c = canvas(iw * k, G * 11), x = c.getContext("2d", { willReadFrequently: true });
+      x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = "high";
+      x.drawImage(full, 0, d.tab.top * ih - 3 * gap, iw, 11 * gap, 0, 0, c.width, c.height);
+      const px = x.getImageData(0, 0, c.width, c.height).data, g = new Uint8Array(c.width * c.height);
+      for (let i = 0; i < g.length; i++) g[i] = (px[i * 4] * 77 + px[i * 4 + 1] * 150 + px[i * 4 + 2] * 29) >> 8;
+      const W = c.width, staff = { top: 3 * G, gap: G, x0: Math.max(0, Math.round(s.bars[0] * W)), x1: Math.min(W, Math.round(s.bars[s.bars.length - 1] * W)) };
+      let notes = Tab.readStaff(Core.binarize(g, W, c.height), W, c.height, staff).filter(n => n.p > 0.5);
+      if (meta.digits) { // PDFに文字が入っていれば、そちらが正確
+        const t = Tab.readText(meta.digits.map(q => ({ str: q.s, x: q.x * W, y: (q.y * ih - d.tab.top * ih) * k + 3 * G, h: q.h * ih * k })), staff);
+        if (t.length >= notes.length * 0.7) notes = t;
+      }
+      c.width = c.height = 0;
+      return { tabGap: gap / iw, notes: notes.map(n => ({ x: n.x / W, s: n.s, f: n.f, ...(n.p < 0.9 ? { q: 1 } : {}) })) };
+    });
+    full.width = full.height = 0; return res;
   }
 
   // PDFは必要になったときだけ部品を読み込む
@@ -86,8 +111,9 @@ const Importer = (() => {
       const q = m.Util.transform(v.transform, t.transform);
       return { str: t.str, x: q[4] / v.width, y: q[5] / v.height, w: t.width * v.scale / v.width, h: Math.hypot(q[2], q[3]) / v.height };
     });
-    const r = await readPage(c, texts); c.width = c.height = 0; pg.cleanup();
+    const r = await readPage(c, texts);
+    if (!r.skew) { const ds = texts.filter(t => /^\s*\d{1,2}\s*$/.test(t.str)).map(t => ({ s: t.str.trim(), x: t.x + t.w / 2, y: t.y - t.h * 0.35, h: t.h })); if (ds.length) r.page.digits = ds; } c.width = c.height = 0; pg.cleanup();
     return r;
   }
-  return { openPdf, readPdfPage, readPage, loadImage, canvas };
+  return { readNotes, openPdf, readPdfPage, readPage, loadImage, canvas };
 })();
