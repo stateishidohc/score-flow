@@ -2,7 +2,7 @@
 (() => {
   const $ = id => document.getElementById(id);
   const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
-  let song = null, sel = null, urls = [], addTo = null, busy = false;
+  let song = null, sel = null, urls = [], addTo = null, busy = false, placing = false, armed = null;
 
   let tt; const toast = (m, ms = 3500) => { $("toast").textContent = m; $("toast").hidden = false; clearTimeout(tt); tt = setTimeout(() => $("toast").hidden = true, ms); };
   const show = v => ["v-list", "v-edit", "v-play"].forEach(i => $(i).hidden = i !== v);
@@ -21,33 +21,74 @@
       el("button", { textContent: "演奏する", className: "primary", onclick: () => { song = s; play("v-list"); } }))));
   }
 
-  async function importFiles(files, title) {
-    files = [...files]; if (!files.length) return;
-    const target = addTo; addTo = null;
+  const isPdf = f => f.type === "application/pdf" || /\.pdf$/i.test(f.name || "");
+  const isImage = f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|gif)$/i.test(f.name || "");
+
+  // 長いPDF(曲集など)は、使うページだけを選んでもらう
+  function askPages(n) {
+    if (n <= 12) return Array.from({ length: n }, (_, i) => i + 1);
+    for (let msg = ""; ;) {
+      const v = prompt(`${msg}このPDFは${n}ページあります。取り込むページを入力してください（例: 5-8）`, "1-4");
+      if (v === null) return [];
+      const m = v.normalize("NFKC").match(/^\s*(\d+)\s*(?:[-~〜ー]\s*(\d+))?\s*$/), a = m && +m[1], b = m && +(m[2] || m[1]);
+      if (m && a >= 1 && a <= b && b <= n && b - a < 40) return Array.from({ length: b - a + 1 }, (_, i) => a + i);
+      msg = "ページの指定を読み取れませんでした（一度に40ページまで）。";
+    }
+  }
+
+  async function importFiles(files, title, target = null) {
+    files = [...files].filter(f => isPdf(f) || isImage(f));
+    if (!files.length) return toast("楽譜は、JPEGなどの画像かPDFを選んでください");
     await run("楽譜を読み取っています", async () => {
       const got = [];
-      for (let i = 0; i < files.length; i++) { toast(`楽譜を読み取っています（${i + 1}/${files.length}）`, 1e6); got.push(await Importer.readPage(files[i])); }
+      for (let i = 0; i < files.length; i++) {
+        const label = files.length > 1 ? `${i + 1}/${files.length}` : "";
+        toast(`楽譜を読み取っています${label && `（${label}）`}`, 1e6);
+        if (!isPdf(files[i])) { got.push(await Importer.readPage(files[i])); continue; }
+        const pdf = await Importer.openPdf(files[i]);
+        try {
+          const list = askPages(pdf.doc.numPages);
+          for (let k = 0; k < list.length; k++) { toast(`PDFを読み取っています（${k + 1}/${list.length}ページ）`, 1e6); got.push(await Importer.readPdfPage(pdf, list[k])); }
+        } finally { pdf.close(); }
+      }
+      if (!got.length) return toast("取り込みをやめました");
       const base = target || { id: Store.uid(), title: title || (files[0].name || "").replace(/\.[^.]+$/, "") || "新しい曲", bpm: 80, beats: 4, count: 1, metro: "count", order: null, barBeats: [], pages: [], systems: [], slots: 0 };
       const next = { ...base, updated: Date.now(), pages: [...base.pages], systems: [...base.systems] };
       got.forEach(({ page, systems }) => { next.pages.push({ id: page.id, w: page.w, h: page.h }); next.systems.push(...systems); });
       await Store.saveAll(next, got.map(g => g.page));
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
       await edit(next);
-      const miss = got.filter(g => !g.systems.length).length, n = got.reduce((a, g) => a + g.systems.length, 0);
-      toast(miss ? `${miss}ページで段が見つかりませんでした。「段を足す」で指定してください` : `${n}段を見つけました。枠と小節線を確かめてください`, 6000);
+      const miss = got.filter(g => !g.systems.length).length, all = got.flatMap(g => g.systems), mk = all.reduce((a, v) => a + v.marks.length, 0);
+      toast(miss ? `${miss}ページで段が見つかりませんでした。「段を足す」で指定してください`
+        : `${all.length}段${mk ? `と記号${mk}個` : ""}を見つけました。${mk ? "点線の記号が合っているか" : "枠と小節線を"}確かめてください`, 7000);
     });
   }
   const pick = target => { addTo = target; $("file").value = ""; $("file").click(); };
-  $("file").onchange = e => importFiles(e.target.files);
+  $("file").onchange = e => { const t = addTo; addTo = null; if (e.target.files.length) importFiles(e.target.files, null, t); };
   $("add").onclick = () => pick(null);
   $("paste").onclick = async () => {
     try {
       const out = [];
       for (const it of await navigator.clipboard.read()) { const t = it.types.find(t => t.startsWith("image/")); if (t) out.push(await it.getType(t)); }
       if (out.length) importFiles(out); else toast("コピーされた画像がありません");
-    } catch (e) { toast("画像を貼り付けられませんでした。画像を保存してから「楽譜画像から曲を追加」を使ってください", 6000); }
+    } catch (e) { toast("画像を貼り付けられませんでした。画像を保存してから「楽譜（画像・PDF）から曲を追加」を使ってください", 6000); }
   };
   addEventListener("paste", e => { const f = [...(e.clipboardData ? e.clipboardData.files : [])].filter(f => f.type.startsWith("image/")); if (f.length && !$("v-list").hidden) importFiles(f); });
+  /* ドラッグ&ドロップ: 一覧では新しい曲、編集中はその曲のページとして足す */
+  let depth = 0;
+  const canDrop = e => e.dataTransfer && [...e.dataTransfer.types].includes("Files") && $("v-play").hidden && !busy;
+  const endDrop = () => { depth = 0; $("drop").hidden = true; };
+  addEventListener("dragenter", e => { if (!canDrop(e)) return; e.preventDefault(); depth++; $("drop").textContent = $("v-edit").hidden ? "ここに離すと、新しい曲として取り込みます" : `ここに離すと、「${song.title}」にページを足します`; $("drop").hidden = false; });
+  addEventListener("dragover", e => { if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) { e.preventDefault(); e.dataTransfer.dropEffect = canDrop(e) ? "copy" : "none"; } });
+  addEventListener("dragleave", () => { if (--depth <= 0) endDrop(); });
+  addEventListener("drop", e => {
+    if (!e.dataTransfer || !e.dataTransfer.files.length) return endDrop();
+    e.preventDefault(); const ok = canDrop(e); endDrop(); if (!ok) return;
+    const files = [...e.dataTransfer.files].sort((a, b) => a.name.localeCompare(b.name, "ja", { numeric: true })); // ページ順 = 名前順
+    const back = files.find(f => /\.json$/i.test(f.name));
+    if (back) return $("v-edit").hidden ? restore(back) : toast("控えのファイルは、曲の一覧画面で読み込んでください");
+    importFiles(files, null, $("v-edit").hidden ? null : song);
+  });
   $("sample").onclick = async () => {
     try { importFiles(await Promise.all([1, 2].map(async i => (await fetch(`sample/sample-${i}.jpg`)).blob())), "サンプル曲"); } catch (e) { fail(e); }
   };
@@ -84,8 +125,51 @@
   });
 
   /* ----- 編集 ----- */
+  const SEGNO = '<svg viewBox="0 0 24 28" stroke-width="2.6"><path d="M17 8c0-3-2.5-5-5.5-5S6 5 6 7.5c0 6 12 6.5 12 13 0 2.5-2.5 4.5-5.5 4.5S7 23 7 20M20 3 4 25"/><circle class="f" cx="4.5" cy="13" r="1.9"/><circle class="f" cx="19.5" cy="14" r="1.9"/></svg>';
+  const CODA = '<svg viewBox="0 0 24 28" stroke-width="2.6"><ellipse cx="12" cy="14" rx="6.5" ry="8.5"/><path d="M12 1v26M1 14h22"/></svg>';
+  const rep = d => `<svg viewBox="0 0 24 28"><path d="M${d > 0 ? 5 : 19} 3v22" stroke-width="4"/><path d="M${d > 0 ? 11 : 13} 3v22" stroke-width="1.6"/><circle class="f" cx="${d > 0 ? 17 : 7}" cy="10" r="2.2"/><circle class="f" cx="${d > 0 ? 17 : 7}" cy="18" r="2.2"/></svg>`;
+  const MARKS = { // 見た目, 名前, はたらき
+    repStart: [rep(1), "繰り返し始め", "ここから"], repEnd: [rep(-1), "繰り返し終わり", "ここまで"],
+    end1: ["1.", "1番かっこ", "最初の小節に"], end2: ["2.", "2番かっこ", "最初の小節に"], dc: ["D.C.", "D.C.", "曲の最初へ戻る"],
+    ds: ["D.S.", "D.S.", "セーニョへ戻る"], segno: [SEGNO, "セーニョ", "D.S.の戻り先"],
+    toCoda: ["to " + CODA, "to Coda", "戻ったあと飛ぶ"], coda: [CODA, "Coda", "飛び先"], fine: ["Fine", "Fine", "戻ったあと終わる"],
+  };
+  const START = new Set(["repStart", "end1", "end2", "segno", "coda"]), SINGLE = new Set(["dc", "ds", "segno", "toCoda", "coda", "fine"]);
+
+  function place(on) {
+    placing = on; armed = null; $("palette").hidden = !on; $("v-edit").classList.toggle("placing", on);
+    if (on) { sel = null; drawSystems(); document.getElementById("pages").scrollIntoView({ block: "start" }); }
+    arm(null);
+  }
+  function arm(t) {
+    armed = t; [...$("mk-btns").children].forEach(b => b.setAttribute("aria-pressed", b.dataset.t === t));
+    $("mk-msg").textContent = t ? `「${MARKS[t][1]}」が書いてある小節をタップ` : "楽譜にある記号を選んでください";
+  }
+  $("mk-btns").replaceChildren(...Object.entries(MARKS).map(([t, [g, name, what]]) => {
+    const b = el("button", { onclick: () => arm(armed === t ? null : t) }, el("span", { className: "g", innerHTML: g }), el("span", {}, name === g ? "" : name, name === g ? "" : el("br"), el("small", { textContent: what })));
+    b.dataset.t = t; return b;
+  }));
+  $("mk-open").onclick = () => {
+    if (song.order && song.order.length) {
+      if (!confirm("自分で指定した区間をやめて、記号から演奏順を作ります。よろしいですか？")) return;
+      song.order = null; $("manual").open = false; side(); save();
+    }
+    place(true);
+  };
+  $("mk-done").onclick = () => { place(false); $("summary").scrollIntoView({ block: "center" }); };
+  function putMark(s, x) {
+    if (!armed) return toast("先に、下から記号を選んでください");
+    const i = Core.measureAt(s, x), had = (s.marks || []).some(m => m.type === armed && Core.measureAt(s, m.x) === i);
+    if (had) return toast("この小節にはもう置いてあります。消すときは記号をタップします");
+    if (SINGLE.has(armed)) song.systems.forEach(v => { v.marks = (v.marks || []).filter(m => m.type !== armed); }); // 1曲に1つの記号は移す
+    s.marks = [...(s.marks || []), { type: armed, x: (s.bars[i] + s.bars[i + 1]) / 2 }];
+    const t = armed; changed(); arm(null);
+    const { order, warnings } = Core.songOrder(song);
+    toast(warnings[0] || `「${MARKS[t][1]}」を置きました。演奏順: ${order.map(r => `${r.from}〜${r.to}`).join(" → ")}`, 5000);
+  }
+
   async function edit(s) {
-    song = s; sel = null; show("v-edit"); $("sysbar").hidden = true; $("o-form").hidden = true;
+    song = s; sel = null; place(false); show("v-edit"); $("sysbar").hidden = true; $("manual").open = !!(s.order && s.order.length);
     $("title").value = s.title; $("beats").value = s.beats; $("count").value = s.count; $("metro").value = s.metro;
     urls.forEach(URL.revokeObjectURL); urls = [];
     const nodes = [];
@@ -106,7 +190,7 @@
     const mine = song.systems.filter(s => s.page === page), like = mine[mine.length - 1];
     const h = like ? like.bottom - like.top : 0.15, top = Math.min(1 - h, like ? like.bottom : 0.1);
     const x = like ? [like.bars[0], like.bars[like.bars.length - 1]] : [0.06, 0.94];
-    sel = { page, top, bottom: top + h, bars: even(x[0], x[1], 4) };
+    sel = { page, top, bottom: top + h, bars: even(x[0], x[1], 4), marks: [] };
     song.systems.push(sel); changed();
   }
   const even = (a, b, n) => Array.from({ length: n + 1 }, (_, i) => a + (b - a) * i / n);
@@ -121,6 +205,13 @@
       s.bars.forEach((x, k) => {
         const b = el("i", { className: "bl" }); b.style.left = x * 100 + "%"; box.append(b);
         if (k < s.bars.length - 1) { const t = el("span", { className: "no", textContent: no++ }); t.style.left = x * 100 + "%"; box.append(t); }
+      });
+      (s.marks || []).forEach(m => {
+        const i = Core.measureAt(s, m.x), same = s.marks.filter(o => Core.measureAt(s, o.x) === i), a = s.bars[i], w = s.bars[i + 1] - a;
+        const b = el("button", { className: "mk g" + (m.auto ? " auto" : ""), innerHTML: MARKS[m.type][0], onclick: e => { e.stopPropagation(); s.marks = s.marks.filter(o => o !== m); changed(); toast(`「${MARKS[m.type][1]}」を消しました`); } });
+        b.setAttribute("aria-label", `${MARKS[m.type][1]}を消す`);
+        // 小節の頭の記号は左、終わりの記号は右に寄せて重なりを避ける
+        b.style.left = (a + w * (same.length > 1 ? (same.indexOf(m) + 0.5) / same.length : START.has(m.type) ? 0.25 : 0.75)) * 100 + "%"; box.append(b);
       });
       [["t", "上端", "top"], ["b", "下端", "bottom"]].forEach(([c, label, key]) => {
         const h = el("div", { className: "h " + c, textContent: label });
@@ -137,6 +228,7 @@
         box.append(h);
       });
       box.onclick = e => {
+        if (placing) { const r = box.getBoundingClientRect(); return putMark(s, (e.clientX - r.left) / r.width); }
         if (s !== sel) { sel = s; drawSystems(); return; }
         // 選択中の段: 線の近くなら消し、離れていれば足す
         const r = box.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, near = 16 / r.width;
@@ -160,11 +252,14 @@
   const num = (v, label, fn, min = 1, max = 999) => { const i = el("input", { type: "number", inputMode: "numeric", value: v, min, max }); i.setAttribute("aria-label", label); i.onchange = () => { const n = Math.round(+i.value); if (n >= min && n <= max) fn(n); side(); save(); }; return i; };
   function side() {
     $("bpm").value = song.bpm;
-    const n = total(song), order = Core.normalizeOrder(song.order, n);
+    const n = total(song), { order, warnings } = Core.songOrder(song), manual = !!(song.order && song.order.length);
     $("order").replaceChildren(...order.map((r, i) => el("li", {},
       num(r.from, "開始小節", v => { order[i].from = v; if (order[i].to < v) order[i].to = v; song.order = order; }, 1, n), "〜",
       num(r.to, "終了小節", v => { order[i].to = v; if (order[i].from > v) order[i].from = v; song.order = order; }, 1, n),
       el("button", { textContent: "消す", disabled: order.length < 2, onclick: () => { order.splice(i, 1); song.order = order; side(); save(); } }))));
+    $("o-reset").hidden = !manual; $("mk-open").textContent = manual ? "記号で設定し直す" : "記号を置く";
+    $("warn").replaceChildren(...warnings.map(w => el("li", { textContent: w })));
+    $("raj-l").hidden = manual || !song.systems.some(v => (v.marks || []).some(m => m.type === "dc" || m.type === "ds")); $("raj").checked = !!song.repeatAfterJump;
     $("odd").replaceChildren(...song.barBeats.map((b, i) => el("li", {}, "小節", num(b.bar, "小節番号", v => b.bar = v), "は", num(b.beats, "拍数", v => b.beats = v, 1, 16), "拍",
       el("button", { textContent: "消す", onclick: () => { song.barBeats.splice(i, 1); side(); save(); } }))));
     const { totalBeats } = Core.buildSteps(song), sec = Math.round(totalBeats * 60 / song.bpm);
@@ -185,23 +280,9 @@
   $("count").onchange = e => { song.count = +e.target.value; save(); };
   $("metro").onchange = e => { song.metro = e.target.value; save(); };
   $("odd-add").onclick = () => { song.barBeats.push({ bar: 1, beats: 1 }); side(); save(); };
-  $("o-add").onclick = () => { const n = total(song); if (!n) return; song.order = [...Core.normalizeOrder(song.order, n), { from: 1, to: n }]; side(); save(); };
+  $("o-add").onclick = () => { const n = total(song); if (!n) return; song.order = [...Core.songOrder(song).order, { from: 1, to: n }]; side(); save(); };
   $("o-reset").onclick = () => { song.order = null; side(); save(); };
-
-  function form(fields, apply, err) {
-    const f = $("o-form"); f.hidden = false; f.noValidate = true;
-    f.replaceChildren(...fields.map(([k, label]) => el("label", {}, label, el("input", { type: "number", inputMode: "numeric", name: k }))),
-      el("div", { className: "row" }, el("button", { type: "submit", className: "primary", textContent: "演奏順に入れる" }), el("button", { type: "button", textContent: "やめる", onclick: () => f.hidden = true })));
-    f.onsubmit = e => {
-      e.preventDefault(); const v = {}; fields.forEach(([k]) => v[k] = Math.round(+f.elements[k].value) || null);
-      const o = apply(v, total(song)); if (!o) return toast(err, 5000);
-      song.order = o; f.hidden = true; side(); save();
-    };
-  }
-  $("o-rep").onclick = () => form([["a", "繰り返しの最初の小節"], ["b", "繰り返しの最後の小節"], ["e", "1番かっこの最初の小節（あれば）"]],
-    (v, n) => v.a && v.b && Core.addRepeat(song.order, n, v.a, v.b, v.e), "小節番号を確かめてください。繰り返しは1つの区間の中に収まる必要があります");
-  $("o-ds").onclick = () => form([["j", "D.C.・D.S.のある小節"], ["b", "戻り先の小節"], ["u", "戻ったあと、弾き終わる小節（Fine・to Coda）"], ["c", "Codaの最初の小節（あれば）"]],
-    (v, n) => v.j && v.b && v.u && Core.addJump(song.order, n, v.j, v.b, v.u, v.c), "小節番号を確かめてください。戻り先は、D.C.・D.S.の小節より前にします");
+  $("raj").onchange = e => { song.repeatAfterJump = e.target.checked; side(); save(); };
 
   $("back").onclick = () => list().catch(fail);
   $("pg-add").onclick = () => pick(song);

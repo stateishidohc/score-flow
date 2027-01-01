@@ -46,10 +46,11 @@ const Importer = (() => {
     for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
     return { bin: Core.binarize(g, w, h), w, h };
   }
-  async function readPage(blob) {
-    const im = await loadImage(blob);
-    const k = Math.min(1, MAX / Math.max(im.naturalWidth, im.naturalHeight));
-    let c = canvas(im.naturalWidth * k, im.naturalHeight * k);
+  // src: 画像ファイル、または描画済みの canvas(PDF)。texts: PDFから取り出した文字
+  async function readPage(src, texts) {
+    const im = src instanceof Blob ? await loadImage(src) : src, iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height;
+    const k = Math.min(1, MAX / Math.max(iw, ih));
+    let c = canvas(iw * k, ih * k);
     const paint = (cv, deg) => {
       const x = cv.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, cv.width, cv.height); x.imageSmoothingQuality = "high";
       x.translate(cv.width / 2, cv.height / 2); x.rotate(-deg * Math.PI / 180);
@@ -61,8 +62,32 @@ const Importer = (() => {
     if (skew) { paint(c, skew); a = analyse(c); }
     const page = { id: Store.uid(), blob: await toBlob(c), w: c.width, h: c.height };
     const systems = Core.detectSystems(a.bin, a.w, a.h).map(s => ({ ...s, page: page.id }));
+    if (texts && texts.length) Core.marksFromText(texts, systems).forEach(m => systems[m.sys].marks.push({ type: m.type, x: m.x, auto: true }));
     c.width = c.height = 0;
     return { page, systems };
   }
-  return { readPage, loadImage, canvas };
+
+  // PDFは必要になったときだけ部品を読み込む
+  let lib;
+  const base = new URL("vendor/pdfjs/", document.baseURI).href;
+  async function openPdf(file) {
+    lib = lib || import(base + "pdf.min.mjs").then(m => { m.GlobalWorkerOptions.workerSrc = base + "pdf.worker.min.mjs"; return m; });
+    let m; try { m = await lib; } catch (e) { lib = null; throw new Error("PDFの読み取り部品を開けませんでした。通信状態か、ブラウザが古くないかを確かめてください"); }
+    try {
+      const task = m.getDocument({ data: new Uint8Array(await file.arrayBuffer()), cMapUrl: base + "cmaps/", cMapPacked: true, standardFontDataUrl: base + "standard_fonts/", wasmUrl: base + "wasm/", iccUrl: base + "iccs/" });
+      return { doc: await task.promise, m, close: () => task.destroy() };
+    } catch (e) { throw new Error(e && e.name === "PasswordException" ? "パスワード付きのPDFは読み込めません" : "PDFを開けませんでした"); }
+  }
+  async function readPdfPage({ doc, m }, n) {
+    const pg = await doc.getPage(n), v1 = pg.getViewport({ scale: 1 }), v = pg.getViewport({ scale: MAX / Math.max(v1.width, v1.height) });
+    const c = canvas(v.width, v.height);
+    await pg.render({ canvas: c, canvasContext: c.getContext("2d"), viewport: v, background: "#fff" }).promise;
+    const texts = (await pg.getTextContent()).items.filter(t => t.str).map(t => {
+      const q = m.Util.transform(v.transform, t.transform);
+      return { str: t.str, x: q[4] / v.width, y: q[5] / v.height, w: t.width * v.scale / v.width, h: Math.hypot(q[2], q[3]) / v.height };
+    });
+    const r = await readPage(c, texts); c.width = c.height = 0; pg.cleanup();
+    return r;
+  }
+  return { openPdf, readPdfPage, readPage, loadImage, canvas };
 })();

@@ -5,6 +5,7 @@ os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 random.seed(4)
 W, H = 1654, 2339
 def font(s): return ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", s)
+REP = {3: 'start', 8: 'end'}  # 反復記号のある小節
 def page(title, counts, start):
     im = Image.new("L", (W, H), 255); d = ImageDraw.Draw(im)
     if title: d.text((W/2, 90), title, font=font(52), anchor="mm", fill=0)
@@ -33,6 +34,16 @@ def page(title, counts, start):
                 d.text((nx, fy), str(random.randint(0, 9)), font=font(22), anchor="mm", fill=0)
                 d.line((nx, ty+5*t+12, nx, ty+5*t+38), fill=0, width=2)
             for (a, c) in ((y, y+4*g), (ty, ty+5*t)): d.line((x+bw, a, x+bw, c), fill=0, width=3)
+        for b in range(n):
+            k = REP.get(bar - n + b)
+            if not k: continue
+            s = 1 if k == 'start' else -1; lx = x0 + (b if k == 'start' else b + 1)*bw
+            for (a, c, e, rows) in ((y, y+4*g, g, (1, 2)), (ty, ty+5*t, t, (1, 3))):
+                if s > 0: d.rectangle((lx-1, a, lx+6, c), fill=0)
+                else: d.rectangle((lx-6, a, lx+1, c), fill=0)
+                d.line((lx+s*12, a, lx+s*12, c), fill=0, width=2)
+                for q in rows:
+                    cy = a + (q+.5)*e; d.ellipse((lx+s*20-4, cy-4, lx+s*20+4, cy+4), fill=0)
         y += 400
     return im, bar
 a, n = page("Practice Phrase", [4, 4, 3, 4, 4], 1)
@@ -52,3 +63,14 @@ for s in (180, 192, 512):
         for i in range(4): d.line((90, y+i*18, 422, y+i*18), fill=c, width=6)
         d.line((93, y, 93, y+54), fill=c, width=6); d.line((419, y, 419, y+54), fill=c, width=6)
     im.resize((s, s), Image.LANCZOS).save(f"icons/icon-{s}.png")
+
+try:
+    import fitz  # 文字として記号が入ったPDF
+    doc = fitz.open()
+    for i in (1, 2):
+        pg = doc.new_page(width=595, height=841); pg.insert_image(pg.rect, filename=f"sample/sample-{i}.jpg")
+        k = 595/W
+        T = [("To Coda", 800, 1380)] if i == 1 else [("D.S. al Coda", 1330, 590), ("Coda", 110, 990)]
+        for (str_, x, y) in T: pg.insert_text((x*k, y*k), str_, fontsize=11, fontname="tibi")
+    doc.save("tests/sample.pdf")
+except ImportError: pass

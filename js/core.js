@@ -27,7 +27,7 @@
     (song.barBeats || []).forEach(b => { if (b.beats > 0) special[b.bar] = b.beats; });
     const steps = [];
     let beat = 0;
-    normalizeOrder(song.order, bars.length).forEach(r => {
+    songOrder(song).order.forEach(r => {
       let cur = null; // 区間が変わったら必ず新しい step にする
       for (let n = r.from; n <= r.to; n++) {
         const b = bars[n - 1];
@@ -45,28 +45,101 @@
     return { steps, totalBeats: beat };
   }
 
-  // 1番/2番かっこ対応の繰り返し。ending1 は1番かっこの最初の小節(なければ null)
-  function addRepeat(order, total, from, to, ending1) {
-    const list = normalizeOrder(order, total);
-    const i = list.findIndex(r => r.from <= from && to <= r.to);
-    if (i < 0 || from > to || (ending1 && (ending1 <= from || ending1 > to))) return null;
-    const r = list[i];
-    const parts = [{ from: r.from, to }, { from, to: ending1 ? ending1 - 1 : to }];
-    if (to < r.to) parts.push({ from: to + 1, to: r.to });
-    list.splice(i, 1, ...parts);
-    return list;
+  /* ===== 楽譜の記号から演奏順を作る =====
+     記号は段ごとに { type, x } で持つ。x はページ幅に対する位置なので、小節線を直してもずれない */
+  function measureAt(sys, x) {
+    let i = 0;
+    while (i < sys.bars.length - 2 && x >= sys.bars[i + 1]) i++;
+    return i;
   }
 
-  // D.C./D.S.: jump の小節の後に back へ戻り、until まで弾いて coda(あれば)から最後まで
-  function addJump(order, total, jump, back, until, coda) {
-    const list = normalizeOrder(order, total);
-    let i = -1;
-    list.forEach((r, k) => { if (r.from <= jump && jump <= r.to) i = k; });
-    if (i < 0 || back < 1 || back > jump || until < back || until > total) return null;
-    if (coda && (coda < 1 || coda > total)) return null;
-    const out = list.slice(0, i).concat({ from: list[i].from, to: jump }, { from: back, to: until });
-    if (coda) out.push({ from: coda, to: total });
+  function marksByBar(systems) {
+    const out = {}; let n = 1;
+    systems.forEach(s => {
+      (s.marks || []).forEach(m => { const k = n + measureAt(s, m.x); (out[k] = out[k] || new Set()).add(m.type); });
+      n += s.bars.length - 1;
+    });
     return out;
+  }
+
+  function orderFromMarks(systems, repeatAfterJump) {
+    const total = listBars(systems).length, at = marksByBar(systems), warnings = [];
+    const has = (n, t) => !!at[n] && at[n].has(t);
+    const first = t => { for (let n = 1; n <= total; n++) if (has(n, t)) return n; return 0; };
+    const segno = first("segno"), coda = first("coda"), toCoda = first("toCoda"), ds = first("ds"), dc = first("dc"), fine = first("fine");
+    if (ds && !segno) warnings.push("D.S.の戻り先がありません。セーニョを置いてください");
+    if (segno && !ds) warnings.push("セーニョに戻る場所がありません。D.S.を置いてください");
+    if (toCoda && !coda) warnings.push("to Codaの飛び先がありません。Codaを置いてください");
+    if (coda && !toCoda) warnings.push("Codaへ飛ぶ場所がありません。to Codaを置いてください");
+    if ((toCoda || fine) && !ds && !dc) warnings.push("D.C.かD.S.を置くと、to CodaやFineが使われます");
+    if (ds && segno > ds) warnings.push("セーニョがD.S.より後ろにあります");
+
+    const seq = [];
+    let pos = 1, loop = 1, pass = 1, jumped = false, atCoda = false;
+    while (pos <= total && seq.length < 20000) {
+      if (has(pos, "repStart") && pos !== loop) { loop = pos; pass = 1; }
+      if (has(pos, "end1") && (pass > 1 || (jumped && !repeatAfterJump))) {
+        // 1番かっこを飛ばす。2番かっこが無ければ、反復記号の次の小節へ
+        let k = pos + 1;
+        while (k <= total && !has(k, "end2") && !has(k - 1, "repEnd")) k++;
+        pos = k; loop = k; pass = 1;
+        continue;
+      }
+      seq.push(pos);
+      if (has(pos, "repEnd")) {
+        if (pass === 1 && (!jumped || repeatAfterJump)) { pass = 2; pos = loop; continue; }
+        loop = pos + 1; pass = 1;
+      }
+      if (jumped && has(pos, "fine")) break;
+      if (jumped && coda && !atCoda && has(pos, "toCoda")) { atCoda = true; pos = loop = coda; pass = 1; continue; }
+      if (!jumped && ((has(pos, "ds") && segno && segno <= pos) || has(pos, "dc"))) {
+        jumped = true; pos = loop = has(pos, "ds") && segno ? segno : 1; pass = 1; continue;
+      }
+      pos++;
+    }
+    const order = [];
+    seq.forEach(n => { const l = order[order.length - 1]; if (l && n === l.to + 1) l.to = n; else order.push({ from: n, to: n }); });
+    return { order, warnings };
+  }
+
+  // 手で指定した区間(song.order)があればそれを、なければ記号から作った順を使う
+  function songOrder(song) {
+    return song.order && song.order.length
+      ? { order: normalizeOrder(song.order, listBars(song.systems).length), warnings: [] }
+      : orderFromMarks(song.systems, song.repeatAfterJump);
+  }
+
+  // PDFの文字から記号を拾う。items: { str, x, y, w, h } (x,y,w,h はページに対する 0..1)
+  function marksFromText(items, systems) {
+    const words = [];
+    items.filter(t => t.str.trim()).forEach(t => { // 1文字ずつに分かれた文字列をつなぐ
+      const l = words[words.length - 1];
+      if (l && Math.abs(l.y - t.y) < t.h * 0.3 && t.x - (l.x + l.w) > -t.h * 0.3 && t.x - (l.x + l.w) < t.h * 0.5 && !/[\uE000-\uF8FF]/.test(l.str + t.str)) {
+        if (t.x - (l.x + l.w) > t.h * 0.15) l.str += " ";
+        l.str += t.str; l.w = t.x + t.w - l.x;
+      } else words.push({ ...t });
+    });
+    const found = [];
+    words.forEach(t => {
+      const s = t.str.trim(); let type = null;
+      if (/\uE047/.test(s) || /\u{1D10B}/u.test(s)) type = "segno";
+      else if (/\uE048/.test(s) || /\u{1D10C}/u.test(s)) type = "codaSign";
+      else if (/\bD\.\s*S\b|dal\s+segno/i.test(s)) type = "ds";
+      else if (/\bD\.\s*C\b|da\s+capo/i.test(s)) type = "dc";
+      else if (/\bto\s*coda\b/i.test(s)) type = "toCoda";
+      else if (/^fine\.?$/i.test(s)) type = "fine";
+      else if (/^coda$/i.test(s)) type = "coda";
+      if (!type) return;
+      const sys = systems.findIndex(v => t.y >= v.top && t.y <= v.bottom);
+      if (sys >= 0) found.push({ type, sys, t, x: /segno|coda/.test(type) ? t.x + 0.01 : t.x + t.w / 2 });
+    });
+    // Coda の記号は、to Coda の文字の隣なら同じもの。文字が無ければ1つ目が飛ぶ場所、2つ目が飛び先
+    const near = (a, b) => a.sys === b.sys && Math.abs(a.x - b.x) < 0.15;
+    const signs = found.filter(f => f.type === "codaSign" && !found.some(g => (g.type === "toCoda" || g.type === "coda") && near(f, g)));
+    const hasTo = found.some(f => f.type === "toCoda"), hasCoda = found.some(f => f.type === "coda");
+    signs.forEach((f, i) => { f.type = !hasTo && i === 0 && signs.length + hasCoda > 1 ? "toCoda" : "coda"; });
+    const clamp = (s, x) => Math.min(s.bars[s.bars.length - 1] - 0.005, Math.max(s.bars[0] + 0.005, x));
+    return found.filter(f => f.type !== "codaSign").map(f => ({ sys: f.sys, type: f.type, x: clamp(systems[f.sys], f.x) }));
   }
 
   /* ===== 譜めくり ===== */
@@ -230,7 +303,7 @@
     return sys.map((s, i) => {
       let top = i ? cuts[i - 1] : s.t - edge, bottom = i < cuts.length ? cuts[i] : s.b + edge;
       top = Math.max(0, top, s.t - w * 0.13); bottom = Math.min(h, bottom, s.b + w * 0.1);
-      return { top: top / h, bottom: bottom / h, bars: detectBars(bin, w, s.g) };
+      return { top: top / h, bottom: bottom / h, ...detectBars(bin, w, s.g) };
     });
   }
 
@@ -259,12 +332,48 @@
       const l = xs[xs.length - 1];
       if (l && x - l.b < w * 0.022) l.b = x; else xs.push({ a: x, b: x });
     });
+    const marks = [];
+    xs.forEach(l => repeatDots(bin, w, group, l).forEach(type => marks.push({ type, x: (l.a + l.b) / 2 + (type === "repEnd" ? -0.02 : 0.02) * w, auto: true })));
     let inner = xs.map(l => (l.a + l.b) / 2).filter(x => x > x0 + w * 0.015 && x < x1 - w * 0.03);
     // 音部記号の直後の反復開始線は小節の始まりとみなす
     if (inner.length && inner[0] - x0 < w * 0.075) x0 = inner.shift();
-    return [x0, ...inner, x1].map(x => x / w);
+    marks.forEach(m => m.x = Math.min(x1 - 2, Math.max(x0 + 2, m.x)) / w);
+    return { bars: [x0, ...inner, x1].map(x => x / w), marks };
   }
 
-  const api = { listBars, normalizeOrder, buildSteps, addRepeat, addJump, locate, slotSteps, binarize, estimateSkew, detectSystems };
+  // 太い縦線のすぐ隣に、上下2つの点だけがあれば反復記号とみなす
+  function repeatDots(bin, w, group, l) {
+    for (const g of group) {
+      const gap = (g.bottom - g.top) / (g.n - 1);
+      if (gap < 5 || l.b - l.a < gap * 0.6) continue;
+      const reach = Math.round(gap * 1.35), pairs = g.n === 6 ? [[1, 3], [2, 2]] : [[1, 2]];
+      const space = k => [Math.round(g.top + gap * k + gap * 0.25), Math.round(g.top + gap * (k + 1) - gap * 0.25)];
+      const scan = (k, dir) => { // 線の外側へ向かって黒い列を調べる
+        const [y0, y1] = space(k), cols = [];
+        for (let d = 1; d <= reach; d++) {
+          const x = dir < 0 ? l.a - d : l.b + d; let c = 0;
+          if (x < 0 || x >= w) break;
+          for (let y = y0; y <= y1; y++) c += bin[y * w + x];
+          if (c >= (y1 - y0 + 1) * 0.4) cols.push(d);
+        }
+        return cols;
+      };
+      const isDot = c => c.length >= gap * 0.2 && c.length <= gap * 0.85 && c[c.length - 1] - c[0] < gap * 0.9;
+      const out = [];
+      for (const [dir, type] of [[-1, "repEnd"], [1, "repStart"]]) {
+        const ok = pairs.some(([p, q]) => {
+          const a = scan(p, dir), b = scan(q, dir);
+          if (!isDot(a) || !isDot(b) || Math.abs(a[0] - b[0]) > gap * 0.35) return false;
+          for (let k = 0; k < g.n - 1; k++) if (k !== p && k !== q && scan(k, dir).length > gap * 0.15) return false;
+          return true;
+        });
+        if (ok) out.push(type);
+      }
+      if (out.length) return out;
+    }
+    return [];
+  }
+
+  const api = { listBars, normalizeOrder, buildSteps, measureAt, orderFromMarks, songOrder, marksFromText, locate, slotSteps, binarize, estimateSkew, detectSystems };
   if (typeof module !== "undefined") module.exports = api; else root.Core = api;
 })(typeof self !== "undefined" ? self : this);
