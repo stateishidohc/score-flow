@@ -32,8 +32,7 @@
       <fieldset><legend>テンポ</legend>
         <div class="row"><button data-bpm="-1" aria-label="遅く">−</button><input id="bpm" type="number" inputmode="numeric" min="20" max="300" aria-label="1分あたりの拍数"><button data-bpm="1" aria-label="速く">＋</button><button id="tap">タップで測る</button></div>
         <label>1小節の拍数 <select id="beats"><option value="2">2（2/4・2/2）</option><option value="3">3（3/4）</option><option value="4">4（4/4）</option><option value="2c">2（6/8）</option><option value="3c">3（9/8）</option><option value="4c">4（12/8）</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select></label>
-        <label>構える時間 <select id="lead"><option value="0">なし</option><option value="3">3秒</option><option value="5">5秒</option><option value="8">8秒</option><option value="12">12秒</option></select></label>
-        <label>そのあとのカウント <select id="count"><option value="1">1小節</option><option value="2">2小節</option><option value="4">4小節</option></select></label>
+        <label>演奏前のカウント <select id="count"><option value="1">1小節</option><option value="2">2小節</option><option value="4">4小節</option></select></label>
         <label>メトロノーム <select id="metro"><option value="count">カウントだけ鳴らす</option><option value="on">ずっと鳴らす</option><option value="off">鳴らさない</option></select></label>
       </fieldset>
       <fieldset class="po"><legend>表示</legend>
@@ -50,13 +49,6 @@
           <ol id="order"></ol>
           <div class="row"><button id="o-add">区間を足す</button><button id="o-reset">記号の順に戻す</button></div>
         </details>
-      </fieldset>
-      <fieldset><legend>お手本の演奏</legend>
-        <p class="fine eo">五線譜から音の高さ・タイミング・長さを読み、ギターの音で鳴らします。TAB譜があれば突き合わせて確かめます。五線だけの楽譜でも使えます。食い違った音は「要確認」になります。</p>
-        <div class="row eo"><button id="n-read"></button><button id="n-edit">音を確かめる・直す</button></div>
-        <p id="n-info" class="sum"></p>
-        <label>チューニング <select id="tuning"></select></label>
-        <label>カポ <select id="capo"></select></label>
       </fieldset>
       <fieldset class="eo"><legend>拍数が違う小節</legend>
         <p class="fine">弱起や、途中だけ2/4になる小節があれば登録します。</p>
@@ -76,18 +68,6 @@
   </div>
 </section>
 
-<section id="v-notes" class="view" hidden>
-  <header><button id="e-back">完了</button><b id="e-title"></b><span class="grow"></span><button id="e-doubt">次の要確認へ</button><button id="e-prev">前の小節</button><button id="e-next">次の小節</button><button id="e-play" class="primary">聞く</button></header>
-  <main>
-    <p class="fine">上が楽譜、下が読み取った結果です。違う数字はタップして直します。線の何もない所をタップすると音を足せます。</p>
-    <div id="e-view"><canvas id="e-img"></canvas><div id="e-tab"></div></div>
-    <div id="e-note" class="row" hidden><span id="e-name"></span><button id="e-minus" aria-label="フレットを下げる">−</button><b id="e-fret"></b><button id="e-plus" aria-label="フレットを上げる">＋</button><button id="e-up">上の弦へ</button><button id="e-down">下の弦へ</button><button id="e-del" class="danger">この音を消す</button></div>
-    <h2>音の長さ</h2>
-    <p class="fine">五線譜の音符と、音符の間隔から推定した長さです。左から順に、合わないものを直してください。</p>
-    <div id="e-len"></div><p id="e-sum" class="sum"></p><button id="e-auto">長さを推定に戻す</button>
-  </main>
-</section>
-
 <section id="v-play" class="view" hidden>
   <div id="p-body"><div id="stage"></div></div>
   <div id="count-in" hidden aria-live="off"></div>
@@ -95,7 +75,6 @@
     <button data-menu aria-expanded="false">メニュー</button><button id="p-exit">終了</button><button id="p-top">最初から</button><button id="p-prev">前の段</button>
     <button id="p-go" class="primary">スタート</button><button id="p-next">次の段</button>
     <span class="tempo"><button id="p-slow" aria-label="遅く">−</button><b id="p-bpm"></b><button id="p-fast" aria-label="速く">＋</button></span>
-    <button id="p-snd" aria-pressed="false">お手本 切</button>
     <span id="p-pos"></span>
   </footer>
   <div id="p-bar"><i></i></div>
@@ -104,6 +83,6 @@
 <div id="toast" role="status" hidden></div>
 <input id="file" type="file" accept="image/*,application/pdf,.pdf" multiple hidden>
 <input id="file-backup" type="file" accept=".json,application/json" hidden>
-<script src="js/core.js"></script><script src="js/tab.js"></script><script src="js/tab-model.js"></script><script src="js/staff.js"></script><script src="js/store.js"></script><script src="js/guitar.js"></script><script src="js/play.js"></script><script src="js/app.js"></script>
+<script src="js/core.js"></script><script src="js/store.js"></script><script src="js/play.js"></script><script src="js/app.js"></script>
 </body>
 </html>

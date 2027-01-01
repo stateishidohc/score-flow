@@ -381,20 +381,10 @@
     const gaps = cuts.map((_, i) => sys[i + 1].t - sys[i].b).sort((a, b) => a - b);
     const edge = gaps.length ? gaps[gaps.length >> 1] * 0.6 : w * 0.06;
 
-    // TAB譜(6線)の位置。数字で線が途切れて5本しか見つからないときは、もう1本を探して補う
-    const row = y => { let b = 0; for (let d = -2; d <= 2; d++) { const v = ink[Math.round(y) + d] || 0; if (v > b) b = v; } return b / w; };
-    const bend = v => Array.from({ length: 41 }, (_, i) => +(v.off(w * i / 40) / h).toFixed(5)); // 幅を40等分した位置での上下のずれ
-    const tabOf = g => {
-      const t = g.find(v => v.n === 6); if (t) return { top: t.top / h, bottom: t.bottom / h, off: bend(t) };
-      const l = g[g.length - 1], p = (l.bottom - l.top) / (l.n - 1);
-      if (g.length < 2 || l.n !== 5 || p < (g[0].bottom - g[0].top) / (g[0].n - 1) * 1.12) return null;
-      return row(l.top - p) > row(l.bottom + p) ? { top: (l.top - p) / h, bottom: l.bottom / h, off: bend(l) } : { top: l.top / h, bottom: (l.bottom + p) / h, off: bend(l) };
-    };
-
     return sys.map((s, i) => {
       let top = i ? cuts[i - 1] : s.t - edge, bottom = i < cuts.length ? cuts[i] : s.b + edge;
       top = Math.max(0, top, s.t - w * 0.13); bottom = Math.min(h, bottom, s.b + w * 0.1);
-      return { top: top / h, bottom: bottom / h, tab: tabOf(s.g), staff: s.g[0].n === 5 ? { top: s.g[0].top / h, bottom: s.g[0].bottom / h, off: bend(s.g[0]) } : null, ...detectBars(bin, w, s.g) };
+      return { top: top / h, bottom: bottom / h, staves: s.g.length, ...detectBars(bin, w, s.g) };
     });
   }
 

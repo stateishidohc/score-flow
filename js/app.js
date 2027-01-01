@@ -2,12 +2,12 @@
 (() => {
   const $ = id => document.getElementById(id);
   const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
-  const VER = 3; // 段と小節の読み取り方の版。古い曲には読み直しを案内する
+  const VER = 2; // 段と小節の読み取り方の版。古い曲には読み直しを案内する
   let song = null, sel = null, urls = [], addTo = null, busy = false, placing = false, armed = null;
 
   let tt; const toast = (m, ms = 3500) => { $("toast").textContent = m; $("toast").hidden = false; clearTimeout(tt); tt = setTimeout(() => $("toast").hidden = true, ms); };
   const show = v => {
-    ["v-list", "v-edit", "v-notes", "v-play"].forEach(i => $(i).hidden = i !== v);
+    ["v-list", "v-edit", "v-play"].forEach(i => $(i).hidden = i !== v);
     (v === "v-play" ? $("p-body") : document.querySelector(".edit")).prepend($("menu")); menu();
   };
   // 左メニューの開閉。編集画面と演奏画面で別々に覚える
@@ -27,9 +27,17 @@
   const total = s => Core.listBars(s.systems).length;
   const run = async (msg, fn) => { if (busy) return; busy = true; toast(msg, 1e6); try { await fn(); } catch (e) { fail(e); } finally { busy = false; } };
 
+  // 以前のお手本演奏のデータが残っていれば捨てて軽くする
+  function slim(s) {
+    let n = 0; const drop = (o, ks) => ks.forEach(k => { if (k in o) { delete o[k]; n++; } });
+    drop(s, ["guitar", "tuning", "capo", "beatSeen", "lead"]); s.pages.forEach(p => drop(p, ["digits"]));
+    s.systems.forEach(v => drop(v, ["notes", "on", "tabGap", "heads", "key", "headGap", "so", "tab", "staff"])); return n > 0;
+  }
+
   /* ----- 一覧 ----- */
   async function list() {
     show("v-list"); const songs = (await Store.songs()).sort((a, b) => b.updated - a.updated);
+    for (const s of songs) if (slim(s)) await Store.saveSong(s);
     $("empty").hidden = songs.length > 0; $("backup").disabled = !songs.length;
     $("songs").replaceChildren(...songs.map(s => el("li", {},
       el("div", { className: "name" }, el("b", { textContent: s.title }), el("small", { textContent: `${s.pages.length}ページ・${total(s)}小節・テンポ${s.bpm}` })),
@@ -70,7 +78,7 @@
       if (!got.length) return toast("取り込みをやめました");
       const base = target || { id: Store.uid(), title: title || (files[0].name || "").replace(/\.[^.]+$/, "") || "新しい曲", bpm: 80, beats: 4, count: 1, metro: "count", order: null, barBeats: [], pages: [], systems: [], slots: 0, ver: VER };
       const next = { ...base, updated: Date.now(), pages: [...base.pages], systems: [...base.systems] };
-      got.forEach(({ page, systems }) => { next.pages.push({ id: page.id, w: page.w, h: page.h, ...(page.digits ? { digits: page.digits } : {}) }); next.systems.push(...systems); });
+      got.forEach(({ page, systems }) => { next.pages.push({ id: page.id, w: page.w, h: page.h }); next.systems.push(...systems); });
       await Store.saveAll(next, got.map(g => g.page));
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
       await edit(next);
@@ -135,7 +143,7 @@
         if (!/^data:image\//.test(images[p.id] || "")) throw new Error("画像が欠けています");
         pages.push({ id: p.id, w: p.w, h: p.h, blob: await (await fetch(images[p.id])).blob() });
       }
-      await Store.saveAll(s, pages); n++;
+      slim(s); await Store.saveAll(s, pages); n++;
     }
     await list(); toast(`${n}曲を読み込みました` + (skip ? `（${skip}曲は端末側が同じか新しいため、そのまま）` : ""));
   });
@@ -184,20 +192,10 @@
     toast(warnings[0] || `「${MARKS[t][1]}」を置きました。演奏順: ${order.map(r => `${r.from}〜${r.to}`).join(" → ")}`, 5000);
   }
 
-  const fill = () => { $("title").value = song.title; $("beats").value = song.beats + (song.compound ? "c" : ""); $("count").value = song.count; $("lead").value = song.lead === undefined ? 5 : song.lead; $("metro").value = song.metro; };
-  // 以前に読み取った曲には、手で直した音を残したまま五線譜の情報だけを足す
-  async function upgrade(s) {
-    const old = s.systems.filter(v => v.notes && !v.on); if (!old.length) return false;
-    try {
-      for (const p of s.pages) { const mine = old.filter(v => v.page === p.id); if (mine.length) (await Importer.readNotes((await Store.page(p.id)).blob, p, mine)).forEach((r, i) => { mine[i].on = r ? r.on : []; }); }
-    } catch (e) { console.error(e); return false; }
-    return true;
-  }
-
+  const fill = () => { $("title").value = song.title; $("beats").value = song.beats + (song.compound ? "c" : ""); $("count").value = song.count; $("metro").value = song.metro; };
   async function edit(s) {
     song = s; sel = null; place(false); show("v-edit"); $("sysbar").hidden = true; $("manual").open = !!(s.order && s.order.length);
     fill();
-    if (await upgrade(s)) save();
     urls.forEach(URL.revokeObjectURL); urls = [];
     const nodes = [];
     for (const p of s.pages) {
@@ -207,7 +205,7 @@
       nodes.push(d);
     }
     $("pages").replaceChildren(...nodes); drawSystems(); side();
-    if (s.ver !== VER && s.systems.length) toast("お手本の音を五線譜から読むように改良しました。メニューの「段と小節をすべて読み直す」を押すと、この曲にも反映されます", 9000);
+    if (!(s.ver >= VER) && s.systems.length) toast("段と小節の読み取りを改良しました。メニューの「段と小節をすべて読み直す」を押すと、この曲にも反映されます", 9000);
   }
 
   function sortSystems() {
@@ -291,21 +289,20 @@
   });
   $("sys-del").onclick = () => { song.systems = song.systems.filter(s => s !== sel); sel = null; changed(); };
   const readPage = async s => (await Store.page(s.page)).blob;
-  // 選んだ段だけを、いまの範囲で読み直す(小節線と、読み取り済みなら音も)
+  // 選んだ段だけを、いまの範囲で読み直す
   $("sys-read").onclick = () => {
-    const s = sel, had = Notes.has(song); if (!s) return;
-    if (((s.notes || []).some(n => n.d) || s.bars.length > 2) && !confirm("この段の小節線と音を、いまの範囲で読み直します。手で直したところは消えます。よろしいですか？")) return;
+    const s = sel; if (!s) return;
+    if (s.bars.length > 2 && !confirm("この段の小節線を、いまの範囲で読み直します。手で直したところは消えます。よろしいですか？")) return;
     return run("この段を読み直しています", async () => {
-      const blob = await readPage(s), d = await Importer.detect(blob, s), a = s.bars[0], b = s.bars[s.bars.length - 1]; let n = 0;
+      const blob = await readPage(s), d = await Importer.detect(blob, s), a = s.bars[0], b = s.bars[s.bars.length - 1];
       if (d) { s.bars = [a, ...d.bars.slice(1, -1).filter(x => x > a + 0.015 && x < b - 0.015), b]; }
-      if (had) { const r = (await Importer.readNotes(blob, song.pages.find(p => p.id === s.page), [s]))[0]; if (r) { take(s, r); Staff.fuse([s], song.tuning || "標準"); } if (r && s.notes.length) { n = s.notes.length; } else { delete s.notes; delete s.on; } }
-      changed(); toast(!d ? "この範囲では譜表の線が見つかりませんでした。上下の端を広げるか、小節線を手で足してください" : `${s.bars.length - 1}小節${had ? `・${n}音` : ""}を読み取りました`, 6000);
+      changed(); toast(!d ? "この範囲では譜表の線が見つかりませんでした。上下の端を広げるか、小節線を手で足してください" : `${s.bars.length - 1}小節を読み取りました`, 6000);
     });
   };
   // 曲全体の段と小節を読み直す。手で置いた記号は同じ位置へ引き継ぐ
   $("redo").onclick = async () => {
-    if (!confirm("すべてのページで、段と小節線を読み直します。手で直した範囲・小節線・音は消えます（置いた記号、テンポなどは残ります）。よろしいですか？")) return;
-    const s = song, had = Notes.has(s); let done = false;
+    if (!confirm("すべてのページで、段と小節線を読み直します。手で直した範囲・小節線は消えます（置いた記号、テンポなどは残ります）。よろしいですか？")) return;
+    const s = song;
     await run("段と小節を読み直しています", async () => {
       const next = [];
       for (const p of s.pages) {
@@ -313,9 +310,8 @@
         if (now.length) old.forEach(o => (o.marks || []).filter(m => !m.auto).forEach(m => { const y = (o.top + o.bottom) / 2, t = now.find(v => y > v.top && y < v.bottom); if (t && !t.marks.some(k => k.type === m.type && Math.abs(k.x - m.x) < 0.03)) t.marks.push({ ...m, x: Math.min(t.bars[t.bars.length - 1] - 0.002, Math.max(t.bars[0] + 0.002, m.x)) }); }));
         next.push(...use);
       }
-      s.systems = next; s.ver = VER; sel = null; done = true; if (s === song) changed(); toast(`${next.length}段・${total(s)}小節を読み取りました`, 5000);
+      s.systems = next; s.ver = VER; sel = null; if (s === song) changed(); toast(`${next.length}段・${total(s)}小節を読み取りました`, 5000);
     });
-    if (done && had) { await readNotes(s); side(); }
   };
   $("sys-close").onclick = () => { sel = null; drawSystems(); };
 
@@ -332,10 +328,6 @@
     $("raj-l").hidden = manual || !song.systems.some(v => (v.marks || []).some(m => m.type === "dc" || m.type === "ds")); $("raj").checked = !!song.repeatAfterJump;
     $("odd").replaceChildren(...song.barBeats.map((b, i) => el("li", {}, "小節", num(b.bar, "小節番号", v => b.bar = v), "は", num(b.beats, "拍数", v => b.beats = v, 1, 16), "拍",
       el("button", { textContent: "消す", onclick: () => { song.barBeats.splice(i, 1); side(); save(); } }))));
-    const all = song.systems.flatMap(v => v.notes || []), doubt = all.filter(v => v.q).length;
-    $("n-read").textContent = all.length ? "読み取り直す" : "楽譜から音を読み取る"; $("n-read").className = all.length ? "" : "primary"; $("n-read").disabled = !n;
-    $("n-edit").hidden = !all.length; $("n-info").textContent = all.length ? `${all.length}音${doubt ? `（うち要確認${doubt}音）` : ""}` : "";
-    $("tuning").value = song.tuning || "標準"; $("capo").value = song.capo || 0;
     const { totalBeats } = Core.buildSteps(song), sec = Math.round(totalBeats * 60 / song.bpm);
     $("summary").textContent = n ? `${order.map(r => `${r.from}〜${r.to}`).join(" → ")}（約${Math.floor(sec / 60)}分${sec % 60}秒）` : "段がまだありません";
     $("play").disabled = !n;
@@ -350,120 +342,13 @@
     taps.push(t); if (taps.length > 8) taps.shift();
     if (taps.length >= 3) setBpm(60000 * (taps.length - 1) / (t - taps[0])); else toast("拍に合わせて続けてタップしてください", 1500);
   };
-  $("beats").onchange = e => { const v = e.target.value; Player.change(() => { song.beatSeen = true; song.beats = parseInt(v, 10); song.compound = v.endsWith("c"); }); side(); save(); };
-  $("lead").onchange = e => { song.lead = +e.target.value; save(); };
+  $("beats").onchange = e => { const v = e.target.value; Player.change(() => { song.beats = parseInt(v, 10); song.compound = v.endsWith("c"); }); side(); save(); };
   $("count").onchange = e => { song.count = +e.target.value; save(); };
   $("metro").onchange = e => { song.metro = e.target.value; save(); };
   $("odd-add").onclick = () => { song.barBeats.push({ bar: 1, beats: 1 }); side(); save(); };
   $("o-add").onclick = () => { const n = total(song); if (!n) return; song.order = [...Core.songOrder(song).order, { from: 1, to: n }]; side(); save(); };
   $("o-reset").onclick = () => { song.order = null; side(); save(); };
   $("raj").onchange = e => { song.repeatAfterJump = e.target.checked; side(); save(); };
-
-  /* ----- お手本の演奏 ----- */
-  const take = (v, r) => { Object.assign(v, { notes: r.notes, on: r.on, tabGap: r.tabGap, heads: r.heads, key: r.key, headGap: r.headGap }); if (r.notes.length) delete v.so; else v.so = 1; }; // so: 五線だけの段
-  async function readNotes(s) {
-    let count = 0;
-    await run("楽譜の音を読み取っています", async () => {
-      const got = new Map();
-      for (let i = 0; i < s.pages.length; i++) {
-        toast(`楽譜の音を読み取っています（${i + 1}/${s.pages.length}ページ）`, 1e6);
-        const mine = s.systems.filter(v => v.page === s.pages[i].id); if (!mine.length) continue;
-        (await Importer.readNotes((await Store.page(s.pages[i].id)).blob, s.pages[i], mine)).forEach((r, k) => got.set(mine[k], r));
-      }
-      let miss = 0;
-      const old = s.systems.map(v => v.notes), hit = s.systems.filter(v => got.get(v)); hit.forEach(v => take(v, got.get(v)));
-      // 五線譜を主にして音を決め、チューニングも突き止める(自分で選んであればそれに従う)
-      const fu = Staff.fuse(hit, s.tuning), tuned = fu && !s.tuning && fu.tuning !== "標準" ? fu.tuning : ""; if (tuned) s.tuning = tuned;
-      s.systems.forEach((v, i) => { const n = got.get(v) ? v.notes.length : 0; if (n) count += n; else { miss++; if (old[i]) v.notes = old[i]; else delete v.notes; } });
-      if (!count) return toast("音符もTAB譜の数字も見つかりませんでした。段の範囲が合っているか確かめてください", 7000);
-      // はじめて読み取ったときだけ、拍数も五線譜から推測する
-      let beat = 0;
-      if (!s.beatSeen) { s.beatSeen = true; if (s.beats === 4 && !s.compound) { beat = Tab.guessBeats(Core.listBars(s.systems).map(b => (s.systems[b.sys].on || []).filter(o => Core.measureAt(s.systems[b.sys], o.x) === b.idx))); if (beat && beat !== 4) s.beats = beat; else beat = 0; } }
-      if (s === song) fill();
-      s.updated = Date.now(); await Store.saveSong(s);
-      const q = s.systems.flatMap(v => v.notes || []).filter(v => v.q).length;
-      toast(`${count}音を読み取りました。${tuned ? `チューニングは「${tuned}」と判断しました（違うときは左のメニューで直せます）。` : ""}${beat ? `1小節を${beat}拍にしました（違うときは「1小節の拍数」で直せます）。` : ""}${q ? `自信のない音が${q}個あります。` : ""}${miss ? `${miss}段では音が見つかりませんでした。` : ""}`, 7000);
-    });
-    return count;
-  }
-  $("n-read").onclick = async () => {
-    if (Notes.has(song) && !confirm("読み取り直すと、手で直した音は消えます。よろしいですか？")) return;
-    await readNotes(song); side();
-  };
-  $("tuning").replaceChildren(...Object.keys(Tab.TUNINGS).map(k => el("option", { value: k, textContent: k })));
-  $("capo").replaceChildren(...Array.from({ length: 10 }, (_, i) => el("option", { value: i, textContent: i ? `${i}フレット` : "なし" })));
-  $("tuning").onchange = e => { Player.change(() => {
-    const a = Tab.TUNINGS[song.tuning || "標準"], b = Tab.TUNINGS[e.target.value]; song.tuning = e.target.value;
-    song.systems.filter(v => v.so).forEach(v => (v.notes || []).forEach(n => { const m = a[n.s] + n.f; let s = n.s; while (s < 5 && m < b[s]) s++; if (m >= b[s]) { n.s = s; n.f = m - b[s]; } })); // 五線だけの段は、音の高さを変えない
-  }); save(); }; $("capo").onchange = e => { Player.change(() => { song.capo = +e.target.value; }); save(); };
-
-  /* 音を直す画面(1小節ずつ) */
-  const LEN = [[4, "4拍"], [3, "3拍"], [2, "2拍"], [1.5, "1拍半"], [1, "1拍"], [0.75, "3/4拍"], [2 / 3, "2/3拍（3連）"], [0.5, "半拍"], [1 / 3, "1/3拍（3連）"], [0.25, "1/4拍"], [1 / 6, "1/6拍"]];
-  let bar = 1, note = null, img = null;
-  const beatsOf = n => { const b = song.barBeats.filter(v => v.bar === n).pop(); return b ? b.beats : song.beats; };
-  const here = () => { const b = Core.listBars(song.systems)[bar - 1], s = song.systems[b.sys]; return { s, i: b.idx, ...Notes.bar(song, s, b.idx, beatsOf(bar)) }; };
-  async function openNotes(n) {
-    bar = Math.min(Math.max(1, n), total(song)); note = null; show("v-notes"); await drawBar(true);
-  }
-  async function drawBar(move) {
-    const h = here(), a = h.s.bars[h.i] - 0.008, b = h.s.bars[h.i + 1] + 0.008, page = song.pages.find(p => p.id === h.s.page);
-    if (!img || img.id !== h.s.page) { const id = h.s.page, im = await Importer.loadImage((await Store.page(id)).blob); img = { id, im }; }
-    const W = $("e-view").parentElement.clientWidth - 32, cw = (b - a) * page.w, ch = (h.s.bottom - h.s.top) * page.h, k = Math.min(W / cw, innerHeight * 0.48 / ch, 4), dpr = devicePixelRatio || 1, c = $("e-img");
-    if (move) { c.width = cw * k * dpr; c.height = ch * k * dpr; c.style.width = cw * k + "px"; c.getContext("2d").drawImage(img.im, a * page.w, h.s.top * page.h, cw, ch, 0, 0, c.width, c.height); }
-    const tab = $("e-tab"), G = 34; tab.style.width = cw * k + "px"; tab.style.height = G * 6 + "px";
-    tab.replaceChildren(...[0, 1, 2, 3, 4, 5].map(s => { const l = el("i"); l.style.top = (s + 0.5) * G + "px"; return l; }),
-      ...h.cols.flatMap(cl => cl.notes.map(n => {
-        const e = el("button", { textContent: n.f, className: (n === note ? "on " : "") + (n.q ? "q" : ""), onclick: v => { v.stopPropagation(); note = note === n ? null : n; drawBar(); } });
-        e.setAttribute("aria-label", `${n.s + 1}弦${n.f}フレット${n.q ? " 要確認" : ""}`);
-        e.style.left = (cl.x - a) * page.w * k + "px"; e.style.top = (n.s + 0.5) * G + "px"; return e;
-      })));
-    tab.onclick = e => {
-      const r = tab.getBoundingClientRect(), s = Math.min(5, Math.max(0, Math.floor((e.clientY - r.top) / G))); let x = a + (e.clientX - r.left) / k / page.w;
-      x = Math.min(h.s.bars[h.i + 1] - 0.001, Math.max(h.s.bars[h.i] + 0.001, x));
-      const near = h.cols.find(c => Math.abs(c.x - x) < Math.max(Notes.tol(h.s), 14 / k / page.w));
-      note = { x: near ? near.x : x, s, f: 0 };
-      if (near && near.notes.some(n => n.s === s)) return;
-      if (h.set) { // 長さを直してある小節では、直前の音の長さを分ける
-        if (near) Object.assign(note, { d: near.d, r: h.rest });
-        else { const p = h.cols.filter(c => c.x < x).pop(); const d = p ? p.d / 2 : 0.5; if (p) p.notes.forEach(n => n.d = d); note.d = d; note.r = h.rest; }
-      }
-      (h.s.notes = h.s.notes || []).push(note); commit();
-    };
-    $("e-title").textContent = `小節 ${bar} / ${total(song)}`; $("e-prev").disabled = bar <= 1; $("e-next").disabled = bar >= total(song);
-    $("e-doubt").disabled = !song.systems.some(s => (s.notes || []).some(n => n.q));
-    $("e-note").hidden = !note; if (note) { $("e-name").textContent = `${note.s + 1}弦`; $("e-fret").textContent = `${note.f}フレット`; }
-    const sel = (v, zero, fn, label) => {
-      const o = LEN.map(([d, t]) => [d, t]); if (zero) o.unshift([0, "なし"]); if (!o.some(([d]) => Math.abs(d - v) < 0.01)) o.push([v, `${+v.toFixed(2)}拍`]);
-      const e = el("select", {}, ...o.map(([d, t], i) => el("option", { value: i, textContent: t, selected: Math.abs(d - v) < 0.01 }))); e.setAttribute("aria-label", label); e.onchange = () => fn(o[+e.value][0]); return e;
-    };
-    const keep = (i, d, rest) => { h.cols.forEach((c, j) => c.notes.forEach(n => { n.d = j === i ? d : c.d; n.r = rest; })); commit(); };
-    $("e-len").replaceChildren(...(h.cols.length ? [el("label", {}, "始まりの休み", sel(h.rest, true, v => keep(-1, 0, v), "小節の始まりの休み"))] : []),
-      ...h.cols.map((c, i) => el("label", {}, `${i + 1}. ${c.notes.map(n => `${n.s + 1}弦${n.f}`).join("・")}`, sel(c.d, false, v => keep(i, v, h.rest), `${i + 1}番目の音の長さ`))));
-    const B = beatsOf(bar), ok = Math.abs(h.total - B) < 0.01;
-    $("e-sum").textContent = !h.cols.length ? "この小節には音がありません" : ok ? `合計 ${B}拍` : `合計 ${+h.total.toFixed(2)}拍（この小節は${B}拍です。${h.total > B ? "多すぎます" : "足りない分は休みになります"}）`;
-    $("e-sum").style.color = ok || !h.cols.length ? "" : "var(--bad)"; $("e-auto").hidden = !h.set;
-  }
-  const commit = () => { save(); return drawBar(); };
-  const touch = fn => () => { if (!note) return; delete note.q; fn(note); commit(); };
-  $("e-minus").onclick = touch(n => n.f = Math.max(0, n.f - 1)); $("e-plus").onclick = touch(n => n.f = Math.min(24, n.f + 1));
-  const string = d => touch(n => { const h = here(), c = h.cols.find(c => c.notes.includes(n)), s = n.s + d; if (s >= 0 && s < 6 && !c.notes.some(m => m.s === s)) n.s = s; });
-  $("e-up").onclick = string(-1); $("e-down").onclick = string(1);
-  $("e-del").onclick = () => {
-    const h = here(), i = h.cols.findIndex(c => c.notes.includes(note)); if (i < 0) return;
-    if (h.set && h.cols[i].notes.length === 1) { if (i) h.cols[i - 1].notes.forEach(n => n.d = h.cols[i - 1].d + h.cols[i].d); else h.cols.forEach(c => c.notes.forEach(n => n.r = h.rest + h.cols[0].d)); }
-    h.s.notes = h.s.notes.filter(n => n !== note); note = null; commit();
-  };
-  $("e-auto").onclick = () => { here().cols.forEach(c => c.notes.forEach(n => { delete n.d; delete n.r; })); commit(); };
-  const go = n => { Guitar.stop(); const h = here(); let c = 0; h.cols.forEach(v => v.notes.forEach(m => { if (m.q) { delete m.q; c++; } })); if (c) save(); return openNotes(n); }; // 見終えた小節は確認済みにする
-  $("e-prev").onclick = () => go(bar - 1); $("e-next").onclick = () => go(bar + 1);
-  const doubtful = from => { const bs = Core.listBars(song.systems), ok = bs.map(b => Notes.inBar(song.systems[b.sys], b.idx).some(n => n.q)); for (let k = 0; k < bs.length; k++) { const j = (from + k) % bs.length; if (ok[j]) return j + 1; } return 0; };
-  $("e-doubt").onclick = async () => { const n = doubtful(bar); if (n && n !== bar) await go(n); else { await go(bar); toast("要確認の音はもうありません"); } };
-  $("e-play").onclick = () => {
-    const ac = Guitar.context(), h = here(), B = beatsOf(bar); Guitar.stop();
-    Notes.events(song, [{ sys: song.systems.indexOf(h.s), measures: [{ idx: h.i, start: 0, beats: B }] }]).forEach(e => Notes.fire(ac, ac.currentTime + 0.1 + e.beat * 60 / song.bpm, e));
-  };
-  $("e-back").onclick = async () => { await go(bar); img = null; show("v-edit"); side(); };
-  $("n-edit").onclick = () => openNotes(doubtful(0) || 1).catch(fail);
 
   $("back").onclick = () => list().catch(fail);
   $("pg-add").onclick = () => pick(song);
@@ -472,13 +357,13 @@
   let from = "v-edit";
   async function play(f) {
     if (!total(song)) return edit(song);
-    from = f; fill(); side(); show("v-play"); try { if (await upgrade(song)) save(); await Player.open(song); } catch (e) { fail(e); leave(); }
+    from = f; fill(); side(); show("v-play"); try { await Player.open(song); } catch (e) { fail(e); leave(); }
   }
   const leave = () => { Player.close(); from === "v-list" ? list().catch(fail) : (show("v-edit"), side()); };
   $("m-edit").onclick = () => { Player.close(); edit(song).catch(fail); };
   $("play").onclick = () => play("v-edit"); $("p-exit").onclick = leave;
 
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
-  window.App = { importFiles, restore, readNotes, toast, setBpm }; // 動作確認用
+  window.App = { importFiles, restore, toast, setBpm }; // 動作確認用
   list().catch(fail);
 })();

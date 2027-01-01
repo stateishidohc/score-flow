@@ -72,36 +72,13 @@ const Importer = (() => {
     const a = s.bars[0] * iw, b = s.bars[s.bars.length - 1] * iw, m = iw * 0.006, x0 = Math.max(0, a - m), x1 = Math.min(iw, b + m), c = canvas(iw, ih), x = c.getContext("2d");
     x.fillStyle = "#fff"; x.fillRect(0, 0, iw, ih); x.drawImage(src, x0, s.top * ih, x1 - x0, (s.bottom - s.top) * ih, x0, s.top * ih, x1 - x0, (s.bottom - s.top) * ih);
     const v = analyse(c); c.width = c.height = 0;
-    const all = Core.detectSystems(v.bin, v.w, v.h); return all.find(d => d.tab && d.staff) || all.find(d => d.tab) || all[0] || null;
+    const all = Core.detectSystems(v.bin, v.w, v.h); return all.sort((p, q) => q.staves - p.staves)[0] || null;
   }
   // 保存済みのページを調べ直す。s があればその段の範囲だけ
   async function detect(blob, s) {
     const im = await loadImage(blob), iw = im.naturalWidth, ih = im.naturalHeight;
     if (s) return within(im, iw, ih, s);
     const a = analyse(im); return Core.detectSystems(a.bin, a.w, a.h);
-  }
-
-  // 1ページ分の五線譜とTAB譜を読み取り、段ごとの音を返す。段や小節線を手で直してあってもよい
-  async function readNotes(blob, meta, systems) {
-    const im = await loadImage(blob), iw = im.naturalWidth, ih = im.naturalHeight, full = canvas(iw, ih);
-    full.getContext("2d").drawImage(im, 0, 0);
-    const a = analyse(full), found = Core.detectSystems(a.bin, a.w, a.h).filter(d => d.tab || d.staff);
-    // 横帯を切り出して二値化する。off(幅を40等分した位置での上下のずれ)があれば、紙の曲がりを平らに直す
-    const cut = (y, hh, k, off) => {
-      const c = canvas(iw * k, hh * k), x = c.getContext("2d", { willReadFrequently: true }), w = c.width, h = c.height;
-      x.fillStyle = "#fff"; x.fillRect(0, 0, w, h); x.imageSmoothingQuality = "high";
-      if (!off || off.every(v => Math.abs(v * ih) < 0.6)) x.drawImage(full, 0, y, iw, hh, 0, 0, w, h);
-      else for (let u = 0; u < w; u += 8) { const t = (u + 4) / w * 40, n = Math.min(39, Math.floor(t)), d = (off[n] + (off[n + 1] - off[n]) * (t - n)) * ih; x.drawImage(full, u / k, y + d, 8 / k, hh, u, 0, 8, h); }
-      const px = x.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h);
-      for (let i = 0; i < g.length; i++) g[i] = (px[i * 4] * 77 + px[i * 4 + 1] * 150 + px[i * 4 + 2] * 29) >> 8;
-      c.width = c.height = 0; return { bin: Core.binarize(g, w, h), w, h };
-    };
-    const res = systems.map(s => {
-      let d = found.find(v => { const t = v.tab || v.staff, m = (t.top + t.bottom) / 2; return m > s.top && m < s.bottom; });
-      if (!d) { d = within(full, iw, ih, s); if (d && !d.tab && !d.staff) d = null; }
-      return d ? Tab.readSystem(cut, iw, ih, d, s.bars, meta.digits, Staff.read) : null;
-    });
-    full.width = full.height = 0; return res;
   }
 
   // PDFは必要になったときだけ部品を読み込む
@@ -124,8 +101,8 @@ const Importer = (() => {
       return { str: t.str, x: q[4] / v.width, y: q[5] / v.height, w: t.width * v.scale / v.width, h: Math.hypot(q[2], q[3]) / v.height };
     });
     const r = await readPage(c, texts);
-    if (!r.skew) { const ds = texts.filter(t => /^\s*\d{1,2}\s*$/.test(t.str)).map(t => ({ s: t.str.trim(), x: t.x + t.w / 2, y: t.y - t.h * 0.35, h: t.h })); if (ds.length) r.page.digits = ds; } c.width = c.height = 0; pg.cleanup();
+    c.width = c.height = 0; pg.cleanup();
     return r;
   }
-  return { readNotes, detect, openPdf, readPdfPage, readPage, loadImage, canvas };
+  return { detect, openPdf, readPdfPage, readPage, loadImage, canvas };
 })();

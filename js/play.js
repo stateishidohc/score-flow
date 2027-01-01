@@ -2,18 +2,23 @@
 const Player = (() => {
   const $ = id => document.getElementById(id);
   const SWAP = 0.3; // 段の3割まで弾いたら、弾き終えた場所を先の段に差し替える
-  let song, steps, total, pages, slots, slotH, shown, playing, base, t0, raf, ac, nextClick, gate = 0, events = [], nextEv = 0, acOff = null, lock, opened = false, gen = 0, starting = false;
+  let song, steps, total, pages, slots, slotH, shown, playing, base, t0, raf, ac, nextClick, gate = 0, acOff = null, lock, opened = false, gen = 0, starting = false;
   const mod = (a, n) => ((a % n) + n) % n;
   const now = () => performance.now() / 1000;
-  const lead = () => song.lead === undefined ? 5 : song.lead; // 構えるための準備(秒)。このあと拍のカウントに入る
   const counts = () => (song.count || 1) * song.beats;
   const beatNow = () => playing ? base + (now() - t0) * song.bpm / 60 : base;
+
+  let ctx = null;
+  function audio() { // 消音スイッチが入っていてもカウントが鳴るようにする(iPad)
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) { /* 非対応 */ }
+    if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+    ctx.resume(); return ctx;
+  }
 
   async function open(s) {
     const my = ++gen;
     song = s;
     ({ steps, totalBeats: total } = Core.buildSteps(song));
-    events = Notes.events(song, steps); sound();
     pages = {};
     const target = Math.min(1900, Math.max(screen.width, screen.height) * (window.devicePixelRatio || 1));
     for (const p of song.pages) {
@@ -82,12 +87,7 @@ const Player = (() => {
       }
     });
     const ci = $("count-in"); ci.hidden = !(playing && b < gate);
-    if (!ci.hidden) {
-      const ready = gate - counts() - b, wait = ready > 1e-6; ci.classList.toggle("ready", wait);
-      const t = wait ? Math.ceil(ready * 60 / song.bpm) : mod(Math.floor(b - gate + 1e-6), song.beats) + 1, left = Math.ceil((gate - b) / song.beats - 1e-6);
-      const html = wait ? `<small>構えてください</small>${t}<small>このあと${counts()}拍数えて始まります</small>` : `<small>${left > 1 ? `あと${left}小節` : "次から弾きます"}</small>${t}`;
-      if (ci._h !== html) ci.innerHTML = ci._h = html;
-    }
+    if (!ci.hidden) ci.textContent = mod(Math.floor(b - gate + 1e-6), song.beats) + 1;
     $("p-bar").firstElementChild.style.transform = `scaleX(${Math.min(1, beat / total)})`;
     $("p-pos").textContent = `小節 ${steps[L.step].measures[L.measure].num}`;
     $("p-bpm").textContent = song.bpm;
@@ -97,23 +97,14 @@ const Player = (() => {
 
   function loop() { if (!opened) return; update(); if (playing) { clicks(); raf = requestAnimationFrame(loop); } }
 
-  // お手本のギター
-  function sound() { const b = $("p-snd"); b.setAttribute("aria-pressed", !!song.guitar); b.textContent = song.guitar ? "お手本 入" : "お手本 切"; }
   // 画面の時計と音の時計の差は一度だけ測り、発音の間隔が揺れないようにする
   function when(beat, b, spb) {
     const d = ac.currentTime - now(); if (acOff === null || Math.abs(d - acOff) > 0.04) acOff = d;
     return Math.max(ac.currentTime, acOff + now() + (beat - b) * spb);
   }
-  function strum(b, spb) {
-    while (nextEv < events.length && events[nextEv].beat < b - 0.1) nextEv++;
-    while (nextEv < events.length && (events[nextEv].beat - b) * spb < 0.12) { const e = events[nextEv++]; if (song.guitar) Notes.fire(ac, when(e.beat, b, spb), e); }
-  }
-  const rewind = at => { Guitar.stop(); nextEv = events.findIndex(e => e.beat >= at - 1e-6); if (nextEv < 0) nextEv = events.length; };
-
   function clicks() {
     if (!ac || ac.state !== "running") return;
     const b = beatNow(), spb = 60 / song.bpm;
-    strum(b, spb);
     if (song.metro === "off") return;
     if (nextClick < b - 0.5) nextClick = Math.ceil(b); // 裏から戻ったとき、過ぎた拍は鳴らさない
     while ((nextClick - b) * spb < 0.12) {
@@ -129,45 +120,35 @@ const Player = (() => {
   async function start() {
     if (starting) return; starting = true; const my = gen;
     if (base >= total) base = 0;
-    try { ac = Guitar.context(); Guitar.prepare(ac, events.flatMap(e => e.notes.map(n => n.midi))); } catch (e) { ac = null; }
+    try { ac = audio(); } catch (e) { ac = null; }
     // 音の準備が整ってから時計を進める(最初のカウントが鳴らないのを防ぐ)
     if (ac && ac.state !== "running") await Promise.race([ac.resume().catch(() => {}), new Promise(r => setTimeout(r, 800))]);
     starting = false; if (my !== gen || !opened) return;
     // 途中からの再開も小節の頭に戻り、カウントを入れて始める
     const L = Core.locate(steps, Math.max(0, base)), at = steps[L.step].measures[L.measure].start;
-    gate = at; base = at - counts() - lead() * song.bpm / 60; // gate より前は準備とカウント
-    rewind(at); acOff = null; playing = true; t0 = now(); nextClick = Math.ceil(at - counts()); keepAwake();
+    gate = at; base = at - counts(); // gate より前はカウント
+    acOff = null; playing = true; t0 = now(); nextClick = Math.ceil(base); keepAwake();
     cancelAnimationFrame(raf); loop();
   }
-  function pause() { base = gate = Math.max(gate, beatNow()); playing = false; Guitar.stop(); update(); }
-  function seek(b) { base = gate = Math.min(Math.max(0, b), total); t0 = now(); nextClick = Math.ceil(base); rewind(base); update(); }
+  function pause() { base = gate = Math.max(gate, beatNow()); playing = false; update(); }
+  function seek(b) { base = gate = Math.min(Math.max(0, b), total); t0 = now(); nextClick = Math.ceil(base); update(); }
   function move(d) { const L = Core.locate(steps, Math.max(gate, beatNow())); const k = Math.min(steps.length - 1, Math.max(0, L.step + d)); seek(steps[k].start); }
   function tempo(v) { const b = beatNow(); song.bpm = Math.min(300, Math.max(20, v)); if (!opened) return; base = b; t0 = now(); update(); }
-  // 演奏画面のメニューで拍子やチューニングを変えたとき、弾いている小節を保ったまま作り直す
+  // 演奏画面のメニューで拍子を変えたとき、弾いている小節を保ったまま作り直す
   function change(fn) {
     if (!opened) return fn();
     const b = beatNow(), at = Math.max(gate, b), before = playing && b < gate ? b - gate : 0, end = base >= total && !playing, L = Core.locate(steps, at), o = steps[L.step].measures[L.measure], f = (at - o.start) / o.beats;
     fn();
-    ({ steps, totalBeats: total } = Core.buildSteps(song)); events = Notes.events(song, steps);
-    if (ac) Guitar.prepare(ac, events.flatMap(e => e.notes.map(n => n.midi)));
-    const m = steps[L.step].measures[L.measure]; gate = end ? total : m.start + f * m.beats; base = gate + before; t0 = now(); nextClick = Math.ceil(Math.max(base, gate - counts())); rewind(gate); update();
+    ({ steps, totalBeats: total } = Core.buildSteps(song));
+    const m = steps[L.step].measures[L.measure]; gate = end ? total : m.start + f * m.beats; base = gate + before; t0 = now(); nextClick = Math.ceil(base); update();
   }
   const relayout = () => { if (opened) { layout(); update(); } };
 
   async function keepAwake() {
     try { if (opened && navigator.wakeLock && document.visibilityState === "visible" && (!lock || lock.released)) lock = await navigator.wakeLock.request("screen"); } catch (e) { /* 非対応・省電力時 */ }
   }
-  function close() { gen++; opened = playing = false; cancelAnimationFrame(raf); Guitar.stop(); if (lock) lock.release().catch(() => {}); lock = null; pages = {}; $("stage").textContent = ""; if (ac) ac.suspend(); }
+  function close() { gen++; opened = playing = false; cancelAnimationFrame(raf); if (lock) lock.release().catch(() => {}); lock = null; pages = {}; $("stage").textContent = ""; if (ac) ac.suspend(); }
 
-  $("p-snd").onclick = async () => {
-    if (!song.guitar && !Notes.has(song)) {
-      if (playing) pause();
-      if (!await App.readNotes(song)) return;
-      if (!opened) return; events = Notes.events(song, steps);
-    }
-    song.guitar = !song.guitar; if (!song.guitar) Guitar.stop(); else if (ac) Guitar.prepare(ac, events.flatMap(e => e.notes.map(n => n.midi)));
-    sound(); Store.saveSong(song);
-  };
   $("p-go").onclick = () => playing ? pause() : start();
   $("p-top").onclick = () => { playing = false; seek(0); };
   $("p-prev").onclick = () => move(-1); $("p-next").onclick = () => move(1);

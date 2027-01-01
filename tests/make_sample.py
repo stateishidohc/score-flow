@@ -49,7 +49,7 @@ def page(title, counts, start):
 a, n = page("Practice Phrase", [4, 4, 3, 4, 4], 1)
 b, _ = page("", [4, 3, 4], n)
 a.save("sample/sample-1.jpg", quality=85); b.save("sample/sample-2.jpg", quality=85)
-import json; json.dump(TRUTH, open('tests/sample-truth.json', 'w'))
+
 # スマホ撮影を模した画像: 傾き・影・ぼけ・ノイズ
 p = a.rotate(1.4, fillcolor=235, resample=Image.BICUBIC).filter(ImageFilter.GaussianBlur(1))
 sh = Image.linear_gradient("L").rotate(90).resize((W, H)).point(lambda v: 110 + v*145//255)
