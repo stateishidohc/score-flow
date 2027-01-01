@@ -62,13 +62,13 @@
         <ul id="odd"></ul><button id="odd-add">小節を足す</button>
       </fieldset>
       <fieldset class="eo"><legend>楽譜</legend>
-        <div class="row"><button id="pg-add">ページを足す</button><button id="del" class="danger">この曲を削除</button></div>
+        <div class="row"><button id="pg-add">ページを足す</button><button id="redo">段と小節をすべて読み直す</button><button id="del" class="danger">この曲を削除</button></div>
       </fieldset>
     </aside>
     <div id="pages"></div>
   </div>
   <div id="sysbar" hidden><span id="sysname"></span>
-    <button data-bars="-1">小節を減らす</button><button data-bars="1">小節を増やす</button><button id="sys-del" class="danger">段を削除</button><button id="sys-close">閉じる</button></div>
+    <button id="sys-read" class="primary">この範囲を読み直す</button><button data-bars="-1">小節を減らす</button><button data-bars="1">小節を増やす</button><button id="sys-del" class="danger">段を削除</button><button id="sys-close">閉じる</button></div>
   <div id="palette" hidden>
     <div class="row"><p id="mk-msg"></p><span class="grow"></span><button id="mk-done" class="primary">完了</button></div>
     <div id="mk-btns"></div>

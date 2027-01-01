@@ -44,3 +44,9 @@ test("連桁を読み落として全部4分音符に見えても、等間隔な�
   const xs = [0, 1, 2, 3, 4, 5, 6, 7], ns = xs.map(i => ({ x: 0.1 + i * 0.02, s: i % 6, f: 0 }));
   assert.deepEqual(T.measure(ns, 0.27, 4, 0.006, ns.map(n => ({ x: n.x, v: 1 }))).cols.map(c => c.t), xs.map(i => i / 2));
 });
+
+test("五線譜の長さから拍数を推測する", () => {
+  const b = (...v) => v.map((v, i) => ({ x: i, v }));
+  assert.equal(T.guessBeats([b(.5, .5, .5, .5, .5, .5), b(1, 1, 1), b(.5, .5, 1, 1), b(.25, .25, .5, 1.5)]), 3);
+  assert.equal(T.guessBeats([b(1, 1), b(1, 1, 1), b(.5, .5)]), 0);
+});

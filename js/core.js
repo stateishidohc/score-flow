@@ -210,9 +210,24 @@
     return Math.abs(best) < 0.04 ? 0 : best;
   }
 
-  function findStaves(bin, w, h) {
-    const prof = new Float64Array(h);
-    for (let y = 0; y < h; y++) { let c = 0; for (let x = 0; x < w; x++) c += bin[y * w + x]; prof[y] = c / w; }
+  // 横に続く線だけを残す。音符や加線の並びを譜表の線と見誤らないため(1px の上下のずれは許す)
+  function longRuns(bin, w, h) {
+    const out = new Uint8Array(w * h), min = Math.round(w * 0.014);
+    for (let y = 1; y < h - 1; y++) {
+      let a = -1;
+      for (let x = 0; x <= w; x++) {
+        const p = y * w + x, on = x < w && (bin[p] || bin[p - w] || bin[p + w]);
+        if (on && a < 0) a = x;
+        if (!on && a >= 0) { if (x - a >= min) for (let k = a; k < x; k++) out[y * w + k] = bin[y * w + k]; a = -1; }
+      }
+    }
+    return out;
+  }
+
+  // 列 xa..xb の範囲で等間隔の線の組を探す
+  function findLines(bin, w, h, xa, xb) {
+    const prof = new Float64Array(h), n = xb - xa;
+    for (let y = 0; y < h; y++) { let c = 0; for (let x = xa; x < xb; x++) c += bin[y * w + x]; prof[y] = c / n; }
     // わずかな湾曲で線が2行に分かれるため、隣の行も合わせて見る
     const sm = prof.map((v, y) => v + 0.6 * Math.max(prof[y - 1] || 0, prof[y + 1] || 0));
     const lines = [];
@@ -236,6 +251,71 @@
       else i++;
     }
     return staves;
+  }
+
+  // 譜表の線を左右へたどり、上下のずれ off[x] と、線が続く左右の端を求める(紙の曲がりへの対応)
+  function track(bin, w, h, s, seed) {
+    const g = (s.bottom - s.top) / (s.n - 1), win = Math.max(12, Math.round(g * 2.5)), N = Math.ceil(w / win), off = new Array(N).fill(0), good = new Array(N).fill(false);
+    const fit = (i, prev, reach) => {
+      const a = i * win, b = Math.min(w, a + win); let best = { d: prev, sc: -1, c: 0 };
+      for (let d = prev - reach; d <= prev + reach; d++) {
+        let c = 0; const each = [];
+        for (let k = 0; k < s.n; k++) {
+          const y = Math.round(s.top + k * g + d); let m = 0; if (y < 1 || y >= h - 1) continue;
+          for (let x = a; x < b; x++) { const p = y * w + x; m += bin[p] ? 1 : bin[p - w] || bin[p + w] ? 0.6 : 0; }
+          each.push(m / (b - a)); c += m / (b - a);
+        }
+        const sc = c - Math.abs(d - prev) * 0.12;
+        if (sc > best.sc) best = { d, sc, c: c / s.n, k: each.filter(v => v > 0.5).length };
+      }
+      return best;
+    };
+    const mid = Math.min(N - 1, Math.floor(seed / win)), f0 = fit(mid, 0, 2); off[mid] = f0.d; good[mid] = f0.c > 0.45;
+    for (const dir of [-1, 1]) {
+      let d = off[mid], lost = 0, drift = 0;
+      for (let i = mid + dir; i >= 0 && i < N; i += dir) {
+        const want = Math.round(d + Math.max(-1.5, Math.min(1.5, drift))), f = fit(i, want, 2), ok = f.c > 0.45 && f.k >= s.n - 2;
+        if (ok && lost < 4) { drift = drift * 0.6 + (f.d - d) * 0.4; d = f.d; good[i] = true; lost = 0; } else lost++;
+        off[i] = d;
+      }
+    }
+    const sm = off.map((v, i) => { const a = [off[i - 1] ?? v, v, off[i + 1] ?? v].sort((p, q) => p - q); return a[1]; });
+    const at = x => { const t = Math.max(0, Math.min(N - 1, x / win - 0.5)), i = Math.floor(t), j = Math.min(N - 1, i + 1); return sm[i] + (sm[j] - sm[i]) * (t - i); };
+    let a = mid, b = mid; while (a > 0 && (good[a - 1] || good[a - 2])) a--; while (b < N - 1 && (good[b + 1] || good[b + 2])) b++;
+    // 端は画素単位で詰める
+    const ink = x => { let c = 0; for (let k = 0; k < s.n; k++) { const y = Math.round(s.top + k * g + at(x)); for (let d = -1; d <= 1; d++) if (bin[(y + d) * w + x]) { c++; break; } } return c >= s.n - 1; };
+    const edge = (x, dir) => { // 外側から見て、線が続き始める所
+      for (; x >= 0 && x < w; x += dir) { let c = 0; for (let k = 0; k < 10; k++) { const q = x + dir * k; if (q >= 0 && q < w && ink(q)) c++; } if (c >= 9 && ink(x)) return x; }
+      return -1;
+    };
+    let x0 = edge(Math.max(0, (a - 1) * win), 1), x1 = edge(Math.min(w - 1, (b + 2) * win), -1);
+    if (x0 < 0 || x1 <= x0) { x0 = a * win; x1 = Math.min(w - 1, (b + 1) * win); }
+    return { ...s, off: at, x0, x1 };
+  }
+
+  function findStaves(raw, w, h) {
+    const bin = longRuns(raw, w, h), out = [];
+    const at = (s, x) => (s.top + s.bottom) / 2 + s.off(x);
+    // 曲がったページでは全幅で見ると線がぼやけるので、幅を区切った結果も合わせる
+    // 五線のすぐ外に並ぶ音符や加線を6本目と数えないよう、端の線だけ薄ければ外す
+    const trim = t => {
+      if (t.n < 6) return t;
+      const g = (t.bottom - t.top) / (t.n - 1), cov = Array.from({ length: t.n }, (_, k) => { let c = 0; for (let x = Math.ceil(t.x0); x <= t.x1; x++) { const p = Math.round(t.top + k * g + t.off(x)) * w + x; if (bin[p] || bin[p - w] || bin[p + w]) c++; } return c; });
+      const m = [...cov].sort((p, q) => p - q)[3], a = cov[0] < m * 0.62, b = cov[5] < m * 0.62;
+      if (a === b) return t;
+      return { ...t, n: 5, top: a ? t.top + g : t.top, bottom: b ? t.bottom - g : t.bottom };
+    };
+    for (const [a, b] of [[0, 1], [0.3, 0.7], [0.08, 0.45], [0.55, 0.92]]) {
+      findLines(bin, w, h, Math.round(a * w), Math.round(b * w)).forEach(s => {
+        if (b - a < 1 && s.n < 5) return;
+        const t = trim(track(bin, w, h, s, (a + b) / 2 * w)); if (t.x1 - t.x0 < w * 0.2) return;
+        const i = out.findIndex(o => { const x = (Math.max(o.x0, t.x0) + Math.min(o.x1, t.x1)) / 2; return Math.abs(at(o, x) - at(t, x)) < (o.bottom - o.top + t.bottom - t.top) / 2; });
+        if (i < 0) out.push(t); else if (t.n > out[i].n || (t.n === out[i].n && t.x1 - t.x0 > (out[i].x1 - out[i].x0) * 1.05)) out[i] = t;
+      });
+    }
+    // ずれの基準をページ中央にそろえる
+    out.forEach(s => { const d = s.off(w / 2), f = s.off; s.top += d; s.bottom += d; s.off = x => f(x) - d; });
+    return out.sort((p, q) => p.top - q.top);
   }
 
   // 縦線が y0..y1 をほぼ途切れず貫く列 (±1px のずれは許す)
@@ -274,7 +354,7 @@
         const tabPair = g.length === 1 && prev.n === 5 && s.n === 6;
         // 紙の縁の影を連結線と誤認しないよう、両方の譜表の線に接する縦線だけを見る
         join = tabPair || fullColumns(bin, w, prev.bottom + 1, s.top - 1, 0.95)
-          .some(x => touchesLine(bin, w, prev.bottom, x) && touchesLine(bin, w, s.top, x));
+          .some(x => touchesLine(bin, w, Math.round(prev.bottom + prev.off(x)), x) && touchesLine(bin, w, Math.round(s.top + s.off(x)), x));
       }
       if (join) g.push(s); else groups.push([s]);
     });
@@ -294,7 +374,8 @@
       }
       return best;
     };
-    const sys = groups.map(g => ({ g, t: g[0].top, b: g[g.length - 1].bottom }));
+    const span = (s, f) => f(...Array.from({ length: 21 }, (_, i) => s.off(s.x0 + (s.x1 - s.x0) * i / 20)));
+    const sys = groups.map(g => { const l = g[g.length - 1]; return { g, t: g[0].top + span(g[0], Math.min), b: l.bottom + span(l, Math.max) }; });
     const cuts = [];
     for (let i = 0; i < sys.length - 1; i++) cuts.push(cutBetween(sys[i].b + 1, sys[i + 1].t - 1));
     const gaps = cuts.map((_, i) => sys[i + 1].t - sys[i].b).sort((a, b) => a - b);
@@ -302,40 +383,44 @@
 
     // TAB譜(6線)の位置。数字で線が途切れて5本しか見つからないときは、もう1本を探して補う
     const row = y => { let b = 0; for (let d = -2; d <= 2; d++) { const v = ink[Math.round(y) + d] || 0; if (v > b) b = v; } return b / w; };
+    const bend = v => Array.from({ length: 41 }, (_, i) => +(v.off(w * i / 40) / h).toFixed(5)); // 幅を40等分した位置での上下のずれ
     const tabOf = g => {
-      const t = g.find(v => v.n === 6); if (t) return { top: t.top / h, bottom: t.bottom / h };
+      const t = g.find(v => v.n === 6); if (t) return { top: t.top / h, bottom: t.bottom / h, off: bend(t) };
       const l = g[g.length - 1], p = (l.bottom - l.top) / (l.n - 1);
       if (g.length < 2 || l.n !== 5 || p < (g[0].bottom - g[0].top) / (g[0].n - 1) * 1.12) return null;
-      return row(l.top - p) > row(l.bottom + p) ? { top: (l.top - p) / h, bottom: l.bottom / h } : { top: l.top / h, bottom: (l.bottom + p) / h };
+      return row(l.top - p) > row(l.bottom + p) ? { top: (l.top - p) / h, bottom: l.bottom / h, off: bend(l) } : { top: l.top / h, bottom: (l.bottom + p) / h, off: bend(l) };
     };
 
     return sys.map((s, i) => {
       let top = i ? cuts[i - 1] : s.t - edge, bottom = i < cuts.length ? cuts[i] : s.b + edge;
       top = Math.max(0, top, s.t - w * 0.13); bottom = Math.min(h, bottom, s.b + w * 0.1);
-      return { top: top / h, bottom: bottom / h, tab: tabOf(s.g), staff: s.g[0].n === 5 && s.g.length > 1 ? { top: s.g[0].top / h, bottom: s.g[0].bottom / h } : null, ...detectBars(bin, w, s.g) };
+      return { top: top / h, bottom: bottom / h, tab: tabOf(s.g), staff: s.g[0].n === 5 && s.g.length > 1 ? { top: s.g[0].top / h, bottom: s.g[0].bottom / h, off: bend(s.g[0]) } : null, ...detectBars(bin, w, s.g) };
     });
   }
 
-  function detectBars(bin, w, group) {
-    // 左右の端: 五線の線上で最初と最後に黒が続く位置
-    const st = group[0];
-    const cover = new Uint8Array(w);
-    for (let x = 0; x < w; x++) for (let d = -2; d <= 2; d++) {
-      if (bin[Math.max(0, st.bottom + d) * w + x] || bin[Math.max(0, st.top + d) * w + x]) { cover[x] = 1; break; }
+  // 譜表を上から下まで貫く縦線の列。少し傾いた線も拾う
+  function barColumns(bin, w, g) {
+    const len = Math.round(g.bottom - g.top) + 1, cols = [];
+    for (let x = Math.max(4, g.x0 - 3); x <= Math.min(w - 5, g.x1 + 3); x++) {
+      const y0 = Math.round(g.top + g.off(x)); let best = 0;
+      for (let k = -3; k <= 3; k++) {
+        let c = 0;
+        for (let i = 0; i < len; i++) { const p = (y0 + i) * w + x + Math.round(k * (i / len - 0.5)); if (bin[p] || bin[p - 1] || bin[p + 1]) c++; }
+        if (c > best) best = c;
+      }
+      if (best >= len * 0.95) cols.push(x);
     }
-    const run = Math.round(w * 0.03);
-    let x0 = 0, x1 = w - 1;
-    const solid = (a, dir) => { let c = 0; for (let k = 0; k < run; k++) c += cover[a + dir * k] || 0; return c >= run * 0.95; };
-    while (x0 < w - run && !(cover[x0] && solid(x0, 1))) x0++;
-    while (x1 > run && !(cover[x1] && solid(x1, -1))) x1--;
-    if (x1 - x0 < w * 0.1) { x0 = Math.round(w * 0.05); x1 = Math.round(w * 0.95); }
+    return cols;
+  }
 
-    let cols = null;
-    group.forEach(g => {
-      const set = new Set();
-      fullColumns(bin, w, g.top, g.bottom, 0.96).forEach(x => { set.add(x); set.add(x - 1); set.add(x + 1); });
-      cols = cols ? cols.filter(x => set.has(x)) : [...set].sort((a, b) => a - b);
-    });
+  function detectBars(bin, w, group) {
+    const last = group[group.length - 1];
+    let x0 = Math.min(...group.map(g => g.x0)), x1 = Math.max(...group.map(g => g.x1));
+    if (x1 - x0 < w * 0.1) { x0 = Math.round(w * 0.05); x1 = Math.round(w * 0.95); }
+    // すべての譜表にある縦線だけを小節線とする。紙が傾いていると上下の譜表で位置がずれるので、その分は許す
+    const mid = g => (g.top + g.bottom) / 2;
+    let cols = barColumns(bin, w, last);
+    group.slice(0, -1).forEach(g => { const c = barColumns(bin, w, g), tol = 2 + (mid(last) - mid(g)) * 0.025; cols = cols.filter(x => c.some(v => Math.abs(v - x) <= tol)); });
     const xs = [];
     cols.forEach(x => { // 複縦線・反復記号は1本にまとめる
       const l = xs[xs.length - 1];
@@ -355,8 +440,9 @@
     for (const g of group) {
       const gap = (g.bottom - g.top) / (g.n - 1);
       if (gap < 5 || l.b - l.a < gap * 0.6) continue;
+      const top = g.top + g.off((l.a + l.b) / 2);
       const reach = Math.round(gap * 1.35), pairs = g.n === 6 ? [[1, 3], [2, 2]] : [[1, 2]];
-      const space = k => [Math.round(g.top + gap * k + gap * 0.25), Math.round(g.top + gap * (k + 1) - gap * 0.25)];
+      const space = k => [Math.round(top + gap * k + gap * 0.25), Math.round(top + gap * (k + 1) - gap * 0.25)];
       const scan = (k, dir) => { // 線の外側へ向かって黒い列を調べる
         const [y0, y1] = space(k), cols = [];
         for (let d = 1; d <= reach; d++) {

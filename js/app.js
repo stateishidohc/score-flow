@@ -2,6 +2,7 @@
 (() => {
   const $ = id => document.getElementById(id);
   const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+  const VER = 2; // 段と小節の読み取り方の版。古い曲には読み直しを案内する
   let song = null, sel = null, urls = [], addTo = null, busy = false, placing = false, armed = null;
 
   let tt; const toast = (m, ms = 3500) => { $("toast").textContent = m; $("toast").hidden = false; clearTimeout(tt); tt = setTimeout(() => $("toast").hidden = true, ms); };
@@ -67,7 +68,7 @@
         } finally { pdf.close(); }
       }
       if (!got.length) return toast("取り込みをやめました");
-      const base = target || { id: Store.uid(), title: title || (files[0].name || "").replace(/\.[^.]+$/, "") || "新しい曲", bpm: 80, beats: 4, count: 1, metro: "count", order: null, barBeats: [], pages: [], systems: [], slots: 0 };
+      const base = target || { id: Store.uid(), title: title || (files[0].name || "").replace(/\.[^.]+$/, "") || "新しい曲", bpm: 80, beats: 4, count: 1, metro: "count", order: null, barBeats: [], pages: [], systems: [], slots: 0, ver: VER };
       const next = { ...base, updated: Date.now(), pages: [...base.pages], systems: [...base.systems] };
       got.forEach(({ page, systems }) => { next.pages.push({ id: page.id, w: page.w, h: page.h, ...(page.digits ? { digits: page.digits } : {}) }); next.systems.push(...systems); });
       await Store.saveAll(next, got.map(g => g.page));
@@ -206,6 +207,7 @@
       nodes.push(d);
     }
     $("pages").replaceChildren(...nodes); drawSystems(); side();
+    if (s.ver !== VER && s.systems.length) toast("段と小節の読み取りを改良しました。メニューの「段と小節をすべて読み直す」を押すと、この曲にも反映されます", 9000);
   }
 
   function sortSystems() {
@@ -253,6 +255,21 @@
         };
         box.append(h);
       });
+      // 左右の端。内側へ動かして追い越した小節線は消える
+      [["l", "左端"], ["r", "右端"]].forEach(([c, label]) => {
+        const h = el("div", { className: "h " + c, textContent: label }), left = c === "l", at = v => { h.style.left = Math.min(0.975, Math.max(0.025, v)) * 100 + "%"; }, edge = () => left ? s.bars[0] : s.bars[s.bars.length - 1]; at(edge());
+        h.onclick = e => e.stopPropagation();
+        h.onpointerdown = e => {
+          e.preventDefault(); e.stopPropagation(); h.setPointerCapture(e.pointerId);
+          const x0 = e.clientX, v0 = edge(), W = page.clientWidth, other = left ? s.bars[s.bars.length - 1] : s.bars[0], lines = box.querySelectorAll(".bl"), line = lines[left ? 0 : lines.length - 1]; let v = v0;
+          h.onpointermove = m => { v = v0 + (m.clientX - x0) / W; v = left ? Math.min(other - 0.05, Math.max(0, v)) : Math.max(other + 0.05, Math.min(1, v)); at(v); line.style.left = v * 100 + "%"; };
+          h.onpointerup = h.onpointercancel = () => {
+            h.onpointermove = h.onpointerup = h.onpointercancel = null; if (Math.abs(v - v0) < 0.001) return;
+            const inner = s.bars.slice(1, -1).filter(b => left ? b > v + 0.01 : b < v - 0.01); s.bars = left ? [v, ...inner, other] : [other, ...inner, v]; changed();
+          };
+        };
+        box.append(h);
+      });
       box.onclick = e => {
         if (placing) { const r = box.getBoundingClientRect(); return putMark(s, (e.clientX - r.left) / r.width); }
         if (s !== sel) { sel = s; drawSystems(); return; }
@@ -264,7 +281,7 @@
         changed();
       };
       page.append(box);
-      if (s === sel) $("sysname").textContent = `${i + 1}段目・${s.bars.length - 1}小節　段の中をタップすると小節線を足せます。線をタップすると消えます。`;
+      if (s === sel) $("sysname").textContent = `${i + 1}段目・${s.bars.length - 1}小節　つまみで上下左右の範囲を変えられます。段の中をタップすると小節線を足し、線をタップすると消します。`;
     });
     $("sysbar").hidden = !sel;
   }
@@ -273,6 +290,33 @@
     sel.bars = even(sel.bars[0], sel.bars[sel.bars.length - 1], n); changed();
   });
   $("sys-del").onclick = () => { song.systems = song.systems.filter(s => s !== sel); sel = null; changed(); };
+  const readPage = async s => (await Store.page(s.page)).blob;
+  // 選んだ段だけを、いまの範囲で読み直す(小節線と、読み取り済みなら音も)
+  $("sys-read").onclick = () => {
+    const s = sel, had = Notes.has(song); if (!s) return;
+    if (((s.notes || []).some(n => n.d) || s.bars.length > 2) && !confirm("この段の小節線と音を、いまの範囲で読み直します。手で直したところは消えます。よろしいですか？")) return;
+    return run("この段を読み直しています", async () => {
+      const blob = await readPage(s), d = await Importer.detect(blob, s), a = s.bars[0], b = s.bars[s.bars.length - 1]; let n = 0;
+      if (d) { s.bars = [a, ...d.bars.slice(1, -1).filter(x => x > a + 0.015 && x < b - 0.015), b]; }
+      if (had) { const r = (await Importer.readNotes(blob, song.pages.find(p => p.id === s.page), [s]))[0]; if (r && r.notes.length) { Object.assign(s, r); n = r.notes.length; } else { delete s.notes; delete s.on; } }
+      changed(); toast(!d ? "この範囲では譜表の線が見つかりませんでした。上下の端を広げるか、小節線を手で足してください" : `${s.bars.length - 1}小節${had ? `・${n}音` : ""}を読み取りました`, 6000);
+    });
+  };
+  // 曲全体の段と小節を読み直す。手で置いた記号は同じ位置へ引き継ぐ
+  $("redo").onclick = async () => {
+    if (!confirm("すべてのページで、段と小節線を読み直します。手で直した範囲・小節線・音は消えます（置いた記号、テンポなどは残ります）。よろしいですか？")) return;
+    const s = song, had = Notes.has(s); let done = false;
+    await run("段と小節を読み直しています", async () => {
+      const next = [];
+      for (const p of s.pages) {
+        const old = s.systems.filter(v => v.page === p.id), now = (await Importer.detect((await Store.page(p.id)).blob)).map(v => ({ ...v, page: p.id })), use = now.length ? now : old;
+        if (now.length) old.forEach(o => (o.marks || []).filter(m => !m.auto).forEach(m => { const y = (o.top + o.bottom) / 2, t = now.find(v => y > v.top && y < v.bottom); if (t && !t.marks.some(k => k.type === m.type && Math.abs(k.x - m.x) < 0.03)) t.marks.push({ ...m, x: Math.min(t.bars[t.bars.length - 1] - 0.002, Math.max(t.bars[0] + 0.002, m.x)) }); }));
+        next.push(...use);
+      }
+      s.systems = next; s.ver = VER; sel = null; done = true; if (s === song) changed(); toast(`${next.length}段・${total(s)}小節を読み取りました`, 5000);
+    });
+    if (done && had) { await readNotes(s); side(); }
+  };
   $("sys-close").onclick = () => { sel = null; drawSystems(); };
 
   const num = (v, label, fn, min = 1, max = 999) => { const i = el("input", { type: "number", inputMode: "numeric", value: v, min, max }); i.setAttribute("aria-label", label); i.onchange = () => { const n = Math.round(+i.value); if (n >= min && n <= max) fn(n); side(); save(); }; return i; };
@@ -306,7 +350,7 @@
     taps.push(t); if (taps.length > 8) taps.shift();
     if (taps.length >= 3) setBpm(60000 * (taps.length - 1) / (t - taps[0])); else toast("拍に合わせて続けてタップしてください", 1500);
   };
-  $("beats").onchange = e => { const v = e.target.value; Player.change(() => { song.beats = parseInt(v, 10); song.compound = v.endsWith("c"); }); side(); save(); };
+  $("beats").onchange = e => { const v = e.target.value; Player.change(() => { song.beatSeen = true; song.beats = parseInt(v, 10); song.compound = v.endsWith("c"); }); side(); save(); };
   $("count").onchange = e => { song.count = +e.target.value; save(); };
   $("metro").onchange = e => { song.metro = e.target.value; save(); };
   $("odd-add").onclick = () => { song.barBeats.push({ bar: 1, beats: 1 }); side(); save(); };
@@ -327,9 +371,13 @@
       let miss = 0;
       s.systems.forEach(v => { const r = got.get(v); if (r && r.notes.length) { v.notes = r.notes; v.on = r.on; v.tabGap = r.tabGap; count += r.notes.length; } else { miss++; } });
       if (!count) return toast("TAB譜（6本線）の数字が見つかりませんでした。五線譜だけの楽譜からは演奏できません", 7000);
+      // はじめて読み取ったときだけ、拍数も五線譜から推測する
+      let beat = 0;
+      if (!s.beatSeen) { s.beatSeen = true; if (s.beats === 4 && !s.compound) { beat = Tab.guessBeats(Core.listBars(s.systems).map(b => (s.systems[b.sys].on || []).filter(o => Core.measureAt(s.systems[b.sys], o.x) === b.idx))); if (beat && beat !== 4) s.beats = beat; else beat = 0; } }
+      if (s === song) fill();
       s.updated = Date.now(); await Store.saveSong(s);
       const q = s.systems.flatMap(v => v.notes || []).filter(v => v.q).length;
-      toast(`${count}音を読み取りました。${q ? `自信のない音が${q}個あります。` : ""}${miss ? `${miss}段では数字が見つかりませんでした。` : ""}`, 7000);
+      toast(`${count}音を読み取りました。${beat ? `1小節を${beat}拍にしました（違うときは「1小節の拍数」で直せます）。` : ""}${q ? `自信のない音が${q}個あります。` : ""}${miss ? `${miss}段では数字が見つかりませんでした。` : ""}`, 7000);
     });
     return count;
   }

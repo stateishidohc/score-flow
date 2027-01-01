@@ -165,9 +165,16 @@
           digits.push({ s: g.s, a: g.a, b: best.x, ...best.l }, { s: g.s, a: best.x + 1, b: g.b, ...best.r }); return;
         }
       }
-      if (one.d < 10) digits.push({ s: g.s, a: g.a, b: g.b, ...one });
+      if (one.d < 10) digits.push({ s: g.s, a: g.a, b: g.b, g, ...one });
     });
     digits.sort((p, q) => p.s - q.s || p.a - q.a);
+    // 線を消したときに左右へ割れた数字(4など)は、つないだ形で判定し直す
+    for (let i = 0; i + 1 < digits.length; i++) {
+      const p = digits[i], q = digits[i + 1], d = (q.a + q.b - p.a - p.b) / 2; if (p.s !== q.s || d > gap * 0.6 || !p.g || !q.g || p.g === q.g) continue;
+      const two = (p.d === 1 || p.d === 2) && p.d * 10 + q.d <= 24, u = classify(features({ ...p.g, px: p.g.px.concat(q.g.px), a: p.a, b: q.b }));
+      if (two && !(u.d === 4 && u.p > 0.9 && d < gap * 0.5)) continue;
+      digits.splice(i, 2, u.d < 10 && u.p > 0.5 ? { ...p, b: q.b, ...u } : p.p > q.p ? p : q); i--;
+    }
     const out = [];
     for (let i = 0; i < digits.length; i++) {
       const p = digits[i], q = digits[i + 1];
@@ -176,6 +183,54 @@
       } else out.push({ x: staff.x0 + (p.a + p.b) / 2, s: p.s, f: p.d, p: p.p });
     }
     return out.sort((p, q) => p.x - q.x);
+  }
+
+  // 丸で囲まれた数字(伸ばす音など)。丸の左右の線を「1」などと読んだものを取り除く
+  function dropRings(bin, w, h, staff, notes) {
+    const { top, gap } = staff, off = trackLines(bin, w, h, top, gap, staff.x0, staff.x1);
+    const ring = n => {
+      const cy = top + n.s * gap + off(Math.round(n.x)), D = 32;
+      for (let ex = -0.12; ex <= 0.121; ex += 0.06) for (let ey = -0.12; ey <= 0.121; ey += 0.06) for (let r = 0.7; r <= 1.1; r += 0.05) {
+        let c = 0, clear = 0;
+        for (let k = 0; k < D; k++) {
+          const a = k * 2 * Math.PI / D, hit = q => { const x = Math.round(n.x + (ex + q * Math.cos(a)) * gap), y = Math.round(cy + (ey + q * Math.sin(a)) * gap); return x >= 0 && x < w && y >= 0 && y < h && bin[y * w + x]; };
+          if (hit(r) || hit(r + 0.05)) c++; if (!hit(r + 0.3)) clear++;
+        }
+        if (c >= D * 0.92 && clear >= D * 0.5) return true;
+      }
+      return false;
+    };
+    const rings = notes.filter(ring); rings.forEach(n => { n.ring = true; });
+    return notes.filter(n => rings.includes(n) || !rings.some(o => o.s === n.s && Math.abs(o.x - n.x) < gap * 1.3));
+  }
+
+  // 同じ弦・同じフレットが弧で結ばれていれば、後ろはタイ(伸ばすだけ)なので弾き直さない
+  function dropTies(bin, w, h, staff, notes) {
+    const { top, gap } = staff, off = trackLines(bin, w, h, top, gap, staff.x0, staff.x1), last = new Map(), out = [];
+    const lines = (x, y) => Math.abs((y - top - off(x)) / gap - Math.round((y - top - off(x)) / gap)) < 0.22;
+    const arc = (p, n) => { // 2つの数字の間に、細くて山なり(谷なり)の線が続いているか
+      const a = Math.round(p.x + gap * 0.45), b = Math.round(n.x - gap * 0.45), len = b - a; if (len < gap * 0.6 || len > gap * 14) return false;
+      for (const dir of [-1, 1]) {
+        let best = 0; const pts = [];
+        for (let x = a; x <= b; x++) {
+          const yc = top + n.s * gap + off(x); let hit = null;
+          for (let t = gap * 0.45; t <= gap * 2.3 && hit === null; t++) {
+            const y = Math.round(yc + dir * t); if (y < 1 || y >= h - 1) break;
+            if (!bin[y * w + x] || lines(x, y)) continue;
+            let u = y, v = y; while (u > 0 && bin[(u - 1) * w + x]) u--; while (v < h - 1 && bin[(v + 1) * w + x]) v++;
+            if (v - u + 1 <= gap * 0.6) hit = (u + v) / 2 - yc;
+          }
+          if (hit !== null) { best++; pts.push([x, hit * dir]); }
+        }
+        if (best < len * 0.5) continue;
+        const avg = (f, t) => { const q = pts.slice(Math.floor(pts.length * f), Math.ceil(pts.length * t)); return q.reduce((c, v) => c + v[1], 0) / q.length; };
+        const m = avg(0.35, 0.65), l = avg(0, 0.12), r = avg(0.88, 1);
+        if (m > l + gap * 0.06 && m > r + gap * 0.06) return true;
+      }
+      return false;
+    };
+    notes.forEach(n => { const p = last.get(n.s); last.set(n.s, n); if (!(p && (p.f === n.f || n.ring) && arc(p, n))) out.push(n); });
+    return out;
   }
 
   // PDFに文字として入っている数字から読む。単位はすべて画素
@@ -210,14 +265,13 @@
       if (o) { o.sx += c.x; o.sy += c.y; o.n++; } else heads.push({ x0: c.x, y0: c.y, sx: c.x, sy: c.y, n: 1 });
     });
     heads.forEach(o => { o.x = o.sx / o.n; o.y = o.sy / o.n; });
-    const wide = (o, dy) => { // 中心の少し上・下の行で、横に黒が続く長さ
-      const y = Math.round(o.y + dy * g); let a = Math.round(o.x), b = a; if (!at(a, y)) return 0;
-      while (at(a - 1, y) && o.x - a < g * 3) a--; while (at(b + 1, y) && b - o.x < g * 3) b++; return b - a;
+    // 連桁を除く: 中心の少し上と下の両方で、同じ傾きに黒が長く続くもの
+    const along = (o, dy, k) => {
+      const on = d => { const y = Math.round(o.y + dy * g + k * d); return at(Math.round(o.x + d), y); }; if (!on(0)) return 0;
+      let a = 0, b = 0; while (a < g * 3 && on(-a - 1)) a++; while (b < g * 3 && on(b + 1)) b++; return a + b;
     };
-    const kept = heads.filter(o => { // 連桁と、太い縦線(終止線など)を除く
-      if (Math.min(wide(o, -0.2), wide(o, 0.2)) > g * 1.9) return false;
-      let c = 0; for (let y = Math.round(o.y - g * 1.4); y <= o.y + g * 1.4; y++) { let r = 0; for (let d = -0.3; d <= 0.31; d += 0.15) r += at(Math.round(o.x + d * g), y); if (r >= 4) c++; } return c < g * 2;
-    });
+    const beam = o => { const q = (o.y - top) / g, e = q > -0.4 && q < 4.4 && Math.abs(q - Math.round(q)) < 0.3 ? 0.3 : 0.17; for (let k = -0.5; k <= 0.51; k += 0.05) if (Math.min(along(o, -e, k), along(o, e, k)) > g * 1.9) return true; return false; };
+    const kept = heads.filter(o => !beam(o));
 
     const stemOf = (o, dir) => { // dir: -1 上向き(右側), 1 下向き(左側)
       let best = null;
@@ -240,9 +294,9 @@
         }
         let c = 0;
         runs.forEach(r => { const t = r.n / g; if (t < 0.28 || (!c && r.d > g * (side > 0 ? 1.1 : 0.45))) return; 
-            // 太い塊は、横へ続いていれば重なった連桁、続いていなければ1本の旗
+            // 厚い塊は、横へ続いていれば重なった連桁、続いていなければ1本の旗
             let beam = false; for (let d = -0.5; d <= 0.5; d += 0.1) if (at(Math.round(st.x + side * 1.45 * g), Math.round(r.m + d * g)) && at(Math.round(st.x + side * 1.2 * g), Math.round(r.m + d * g))) beam = true;
-            c += t < 0.95 || !beam ? 1 : t < 1.6 ? 2 : 3; });
+            c += t < 1.12 || !beam ? 1 : t < 1.75 ? 2 : 3; });
         most = Math.max(most, c);
       }
       return Math.min(3, most);
@@ -269,6 +323,25 @@
     return out.map(c => { const v = c.h.filter(o => o.v).map(o => o.v), xs = c.h.map(o => o.x); return { x: (Math.min(...xs) + Math.max(...xs)) / 2, v: v.length ? Math.min(...v) : 0 }; });
   }
 
+  // 1段分を読む。cut(上端, 高さ, 倍率, 曲がり) は切り出した二値画像 { bin, w, h } を返す。線の間隔が20画素になるようにそろえる
+  function readSystem(cut, iw, ih, d, bars, texts) {
+    const G = 20, gap = (d.tab.bottom - d.tab.top) * ih / 5, k = G / gap, t = cut(d.tab.top * ih - 3 * gap, 11 * gap, k, d.tab.off), W = t.w, end = bars[bars.length - 1];
+    const staff = { top: 3 * G, gap: G, x0: Math.max(0, Math.round(bars[0] * W)), x1: Math.min(W, Math.round(end * W)) };
+    let notes = readStaff(t.bin, W, t.h, staff).filter(n => n.p > 0.5);
+    if (texts) { // PDFに文字が入っていれば、そちらが正確
+      const tx = readText(texts.map(q => ({ str: q.s, x: q.x * W, y: (q.y * ih - d.tab.top * ih) * k + 3 * G, h: q.h * ih * k })), staff);
+      if (tx.length >= notes.length * 0.7) notes = tx;
+    }
+    notes = dropTies(t.bin, W, t.h, staff, dropRings(t.bin, W, t.h, staff, notes));
+    let on = [];
+    if (d.staff && notes.length) { // 五線譜から、音を出す位置と長さの手がかりを読む
+      const sg = (d.staff.bottom - d.staff.top) * ih / 4, y0 = d.staff.top * ih - 6 * sg, // 五線の下は低いミの加線まで。その下にあるTAB側の連桁を音符と見誤らない
+        v = cut(y0, d.tab.top * ih - 0.6 * gap - y0, G / sg, d.staff.off);
+      on = readOnsets(v.bin, v.w, v.h, { top: 6 * G, gap: G, x0: Math.max(0, notes[0].x / W * v.w - G * 1.5), x1: end * v.w, y1: Math.min(v.h, 14.6 * G) }).map(o => ({ x: o.x / v.w, v: o.v }));
+    }
+    return { on, tabGap: gap / iw, notes: notes.map(n => ({ x: n.x / W, s: n.s, f: n.f, ...(n.p < 0.9 ? { q: 1 } : {}) })) };
+  }
+
   /* ===== リズム =====
      notes: { x, s, f, d?(長さ), r?(小節頭の休み) }。tol は線の間隔の0.6倍、on は五線譜の発音位置。
      隣り合う弦の数字は、同時に鳴る音でも横にずらして刷られることがあるので1つの列にまとめる */
@@ -278,11 +351,12 @@
     const near = n => { let b = null; (on || []).forEach(o => { if (!b || Math.abs(o.x - n.x) < Math.abs(b.x - n.x)) b = o; }); return b; };
     const free = (n, o) => !(by.get(o) || []).some(m => m.s === n.s);
     notes.forEach(n => { const o = near(n); if (o && Math.abs(o.x - n.x) <= gap * 0.4 && free(n, o)) { firm.set(n, o); put(n, o); } });
-    notes.filter(n => !firm.has(n)).forEach(n => {
+    const far = n => { const o = near(n); return o ? Math.abs(o.x - n.x) : 1e9; };
+    notes.filter(n => !firm.has(n)).sort((a, b) => far(a) - far(b)).forEach(n => {
       let b = null;
       firm.forEach((o, m) => { const d = Math.abs(m.x - n.x); if (Math.abs(m.s - n.s) === 1 && d < gap * 1.2 && free(n, o) && (!b || d < b.d)) b = { o, d }; });
-      const o = near(n);
-      if (b) put(n, b.o); else if (o && Math.abs(o.x - n.x) < gap && free(n, o)) put(n, o); else rest.push(n);
+      const o = near(n), to = b ? b.o : o && Math.abs(o.x - n.x) < gap && free(n, o) ? o : null;
+      if (to) { firm.set(n, to); put(n, to); } else rest.push(n);
     });
     by.forEach((ns, o) => cols.push({ x: o.x, v: o.v, notes: ns }));
     const extra = [];
@@ -344,6 +418,13 @@
     return read && off * 2 > read ? guess(xs, end, beats, null, compound) : best.ds;
   }
 
+  // 五線譜から読んだ長さの合計が最も多くの小節でそろう拍数。はっきりしなければ 0。bars: 小節ごとの発音位置の配列
+  function guessBeats(bars) {
+    const sums = bars.map(b => b.filter(o => o.v)).filter(b => b.length > 1).map(b => b.reduce((a, o) => a + o.v, 0)); let best = 0, top = 0;
+    for (const n of [2, 3, 4]) { const c = sums.filter(s => Math.abs(s - n) < 0.01).length; if (c > top) { top = c; best = n; } }
+    return sums.length >= 3 && top >= sums.length * 0.6 ? best : 0;
+  }
+
   // 1小節分の発音。手で直した長さ(d)がそろっていればそれを使う
   function measure(notes, end, beats, tol, on, compound) {
     let cols = columns(notes, tol, on); const set = cols.length && cols.every(c => c.notes.some(n => n.d > 0));
@@ -364,6 +445,6 @@
     "DADGAD": [62, 57, 55, 50, 45, 38], "オープンG": [62, 59, 55, 50, 43, 38], "オープンD": [62, 57, 54, 50, 45, 38],
   };
 
-  const api = { IN, glyphs, features, classify, setModel, decode, readStaff, readText, readOnsets, columns, guess, measure, TUNINGS };
+  const api = { IN, glyphs, features, classify, setModel, decode, readStaff, readText, readOnsets, readSystem, columns, guess, guessBeats, measure, TUNINGS };
   if (typeof module !== "undefined") module.exports = api; else root.Tab = api;
 })(typeof self !== "undefined" ? self : this);

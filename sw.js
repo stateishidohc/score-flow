@@ -1,4 +1,4 @@
-const CACHE = "score-flow-v4";
+const CACHE = "score-flow-v5";
 const ASSETS = ["./", "./index.html", "./style.css", "./manifest.json", "./js/core.js", "./js/tab.js", "./js/tab-model.js", "./js/guitar.js", "./js/store.js", "./js/play.js", "./js/app.js",
   "./vendor/pdfjs/pdf.min.mjs", "./vendor/pdfjs/pdf.worker.min.mjs",
   "./sample/sample-1.jpg", "./sample/sample-2.jpg", "./icons/icon-180.png", "./icons/icon-192.png", "./icons/icon-512.png"];
