@@ -32,7 +32,8 @@
       <fieldset><legend>テンポ</legend>
         <div class="row"><button data-bpm="-1" aria-label="遅く">−</button><input id="bpm" type="number" inputmode="numeric" min="20" max="300" aria-label="1分あたりの拍数"><button data-bpm="1" aria-label="速く">＋</button><button id="tap">タップで測る</button></div>
         <label>1小節の拍数 <select id="beats"><option value="2">2（2/4・2/2）</option><option value="3">3（3/4）</option><option value="4">4（4/4）</option><option value="2c">2（6/8）</option><option value="3c">3（9/8）</option><option value="4c">4（12/8）</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select></label>
-        <label>演奏前のカウント <select id="count"><option value="1">1小節</option><option value="2">2小節</option><option value="4">4小節</option></select></label>
+        <label>構える時間 <select id="lead"><option value="0">なし</option><option value="3">3秒</option><option value="5">5秒</option><option value="8">8秒</option><option value="12">12秒</option></select></label>
+        <label>そのあとのカウント <select id="count"><option value="1">1小節</option><option value="2">2小節</option><option value="4">4小節</option></select></label>
         <label>メトロノーム <select id="metro"><option value="count">カウントだけ鳴らす</option><option value="on">ずっと鳴らす</option><option value="off">鳴らさない</option></select></label>
       </fieldset>
       <fieldset class="po"><legend>表示</legend>
@@ -51,7 +52,7 @@
         </details>
       </fieldset>
       <fieldset><legend>お手本の演奏</legend>
-        <p class="fine eo">TAB譜の数字を読み取って、ギターの音で鳴らします。五線譜があれば、音のタイミングと長さの参考にします。</p>
+        <p class="fine eo">五線譜から音の高さ・タイミング・長さを読み、ギターの音で鳴らします。TAB譜があれば突き合わせて確かめます。五線だけの楽譜でも使えます。食い違った音は「要確認」になります。</p>
         <div class="row eo"><button id="n-read"></button><button id="n-edit">音を確かめる・直す</button></div>
         <p id="n-info" class="sum"></p>
         <label>チューニング <select id="tuning"></select></label>
@@ -103,6 +104,6 @@
 <div id="toast" role="status" hidden></div>
 <input id="file" type="file" accept="image/*,application/pdf,.pdf" multiple hidden>
 <input id="file-backup" type="file" accept=".json,application/json" hidden>
-<script src="js/core.js"></script><script src="js/tab.js"></script><script src="js/tab-model.js"></script><script src="js/store.js"></script><script src="js/guitar.js"></script><script src="js/play.js"></script><script src="js/app.js"></script>
+<script src="js/core.js"></script><script src="js/tab.js"></script><script src="js/tab-model.js"></script><script src="js/staff.js"></script><script src="js/store.js"></script><script src="js/guitar.js"></script><script src="js/play.js"></script><script src="js/app.js"></script>
 </body>
 </html>

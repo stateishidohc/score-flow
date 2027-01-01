@@ -394,7 +394,7 @@
     return sys.map((s, i) => {
       let top = i ? cuts[i - 1] : s.t - edge, bottom = i < cuts.length ? cuts[i] : s.b + edge;
       top = Math.max(0, top, s.t - w * 0.13); bottom = Math.min(h, bottom, s.b + w * 0.1);
-      return { top: top / h, bottom: bottom / h, tab: tabOf(s.g), staff: s.g[0].n === 5 && s.g.length > 1 ? { top: s.g[0].top / h, bottom: s.g[0].bottom / h, off: bend(s.g[0]) } : null, ...detectBars(bin, w, s.g) };
+      return { top: top / h, bottom: bottom / h, tab: tabOf(s.g), staff: s.g[0].n === 5 ? { top: s.g[0].top / h, bottom: s.g[0].bottom / h, off: bend(s.g[0]) } : null, ...detectBars(bin, w, s.g) };
     });
   }
 
@@ -421,6 +421,12 @@
     const mid = g => (g.top + g.bottom) / 2;
     let cols = barColumns(bin, w, last);
     group.slice(0, -1).forEach(g => { const c = barColumns(bin, w, g), tol = 2 + (mid(last) - mid(g)) * 0.025; cols = cols.filter(x => c.some(v => Math.abs(v - x) <= tol)); });
+    if (!group.some(g => g.n === 6) && group.length === 1) { // 五線だけの段: 五線の上下へはみ出す線は、音符の棒や音部記号
+      const gp = (last.bottom - last.top) / (last.n - 1), past = (x, y, dir) => { let c = 0; const n = Math.round(gp * 0.8); for (let k = 2; k <= n; k++) { const p = Math.round(y + dir * k) * w + x; if (bin[p] || bin[p - 1] || bin[p + 1]) c++; } return c >= (n - 1) * 0.7; };
+      // 片側の一部の間だけに黒い所が接していれば、符頭のついた棒
+      const held = x => [-1, 1].some(side => { let n = 0; for (let i = 0; i < 4; i++) { let hit = 0; for (const f of [0.35, 0.5, 0.65]) for (const q of [0.5, 0.75, 1]) hit += bin[Math.round(last.top + last.off(x) + (i + f) * gp) * w + x + side * Math.round(gp * q)]; if (hit > 7) n += 1 << i; } return n > 0 && n < 15 && n !== 6; }); // 6 = 反復記号の点
+      const bad = cols.filter(x => held(x) || past(x, last.top + last.off(x), -1) || past(x, last.bottom + last.off(x), 1)); cols = cols.filter(x => !bad.some(b => Math.abs(b - x) <= 2));
+    }
     const xs = [];
     cols.forEach(x => { // 複縦線・反復記号は1本にまとめる
       const l = xs[xs.length - 1];
@@ -430,7 +436,7 @@
     xs.forEach(l => repeatDots(bin, w, group, l).forEach(type => marks.push({ type, x: (l.a + l.b) / 2 + (type === "repEnd" ? -0.02 : 0.02) * w, auto: true })));
     let inner = xs.map(l => (l.a + l.b) / 2).filter(x => x > x0 + w * 0.015 && x < x1 - w * 0.03);
     // 音部記号の直後の反復開始線は小節の始まりとみなす
-    if (inner.length && inner[0] - x0 < w * 0.075) x0 = inner.shift();
+    if (inner.length && inner[0] - x0 < w * 0.075) { const x = inner.shift(); if (group.length > 1 || marks.some(m => Math.abs(m.x - x) < w * 0.03)) x0 = x; } // 五線だけのときは拍子記号の4の縦線かもしれない
     marks.forEach(m => m.x = Math.min(x1 - 2, Math.max(x0 + 2, m.x)) / w);
     return { bars: [x0, ...inner, x1].map(x => x / w), marks };
   }

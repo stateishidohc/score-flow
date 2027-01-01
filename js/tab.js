@@ -270,7 +270,8 @@
       const on = d => { const y = Math.round(o.y + dy * g + k * d); return at(Math.round(o.x + d), y); }; if (!on(0)) return 0;
       let a = 0, b = 0; while (a < g * 3 && on(-a - 1)) a++; while (b < g * 3 && on(b + 1)) b++; return a + b;
     };
-    const beam = o => { const q = (o.y - top) / g, e = q > -0.4 && q < 4.4 && Math.abs(q - Math.round(q)) < 0.3 ? 0.3 : 0.17; for (let k = -0.5; k <= 0.51; k += 0.05) if (Math.min(along(o, -e, k), along(o, e, k)) > g * 1.9) return true; return false; };
+    const beam = o => { const q = (o.y - top) / g, e = q > -0.4 && q < 4.4 && Math.abs(q - Math.round(q)) < 0.3 ? 0.3 : 0.17; for (let k = -0.5; k <= 0.51; k += 0.05) if (Math.min(along(o, -e, k), along(o, e, k)) > g * (Math.abs(k) > 0.12 ? 2.7 : 1.9)) return true; // 急な傾きは、左右にずれた2度の符頭のことがある
+ return false; };
     const kept = heads.filter(o => !beam(o));
 
     const stemOf = (o, dir) => { // dir: -1 上向き(右側), 1 下向き(左側)
@@ -320,26 +321,38 @@
       const c = out[out.length - 1];
       if (c && o.x - c.x < g * 1.3) { c.h.push(o); } else out.push({ x: o.x, h: [o] });
     });
-    return out.map(c => { const v = c.h.filter(o => o.v).map(o => o.v), xs = c.h.map(o => o.x); return { x: (Math.min(...xs) + Math.max(...xs)) / 2, v: v.length ? Math.min(...v) : 0 }; });
+    const res = out.map(c => { const v = c.h.filter(o => o.v).map(o => o.v), xs = c.h.map(o => o.x); return { x: (Math.min(...xs) + Math.max(...xs)) / 2, v: v.length ? Math.min(...v) : 0 }; });
+    res.heads = kept; return res;
   }
 
   // 1段分を読む。cut(上端, 高さ, 倍率, 曲がり) は切り出した二値画像 { bin, w, h } を返す。線の間隔が20画素になるようにそろえる
-  function readSystem(cut, iw, ih, d, bars, texts) {
-    const G = 20, gap = (d.tab.bottom - d.tab.top) * ih / 5, k = G / gap, t = cut(d.tab.top * ih - 3 * gap, 11 * gap, k, d.tab.off), W = t.w, end = bars[bars.length - 1];
-    const staff = { top: 3 * G, gap: G, x0: Math.max(0, Math.round(bars[0] * W)), x1: Math.min(W, Math.round(end * W)) };
-    let notes = readStaff(t.bin, W, t.h, staff).filter(n => n.p > 0.5);
-    if (texts) { // PDFに文字が入っていれば、そちらが正確
-      const tx = readText(texts.map(q => ({ str: q.s, x: q.x * W, y: (q.y * ih - d.tab.top * ih) * k + 3 * G, h: q.h * ih * k })), staff);
-      if (tx.length >= notes.length * 0.7) notes = tx;
+  // staffRead: 五線譜の音の高さを読む関数(Staff.read)
+  function readSystem(cut, iw, ih, d, bars, texts, staffRead) {
+    const G = 20, end = bars[bars.length - 1]; let notes = [], on = [], heads = [], key = null, W = 1, gap = 0, headGap = 0;
+    if (d.tab) {
+      gap = (d.tab.bottom - d.tab.top) * ih / 5; const k = G / gap, t = cut(d.tab.top * ih - 3 * gap, 11 * gap, k, d.tab.off); W = t.w;
+      const staff = { top: 3 * G, gap: G, x0: Math.max(0, Math.round(bars[0] * W)), x1: Math.min(W, Math.round(end * W)) };
+      notes = readStaff(t.bin, W, t.h, staff).filter(n => n.p > 0.5);
+      if (texts) { // PDFに文字が入っていれば、そちらが正確
+        const tx = readText(texts.map(q => ({ str: q.s, x: q.x * W, y: (q.y * ih - d.tab.top * ih) * k + 3 * G, h: q.h * ih * k })), staff);
+        if (tx.length >= notes.length * 0.7) notes = tx;
+      }
+      notes = dropTies(t.bin, W, t.h, staff, dropRings(t.bin, W, t.h, staff, notes));
     }
-    notes = dropTies(t.bin, W, t.h, staff, dropRings(t.bin, W, t.h, staff, notes));
-    let on = [];
-    if (d.staff && notes.length) { // 五線譜から、音を出す位置と長さの手がかりを読む
+    if (d.staff && (notes.length || staffRead)) { // 五線譜から、音を出す位置と長さ、音の高さを読む
       const sg = (d.staff.bottom - d.staff.top) * ih / 4, y0 = d.staff.top * ih - 6 * sg, // 五線の下は低いミの加線まで。その下にあるTAB側の連桁を音符と見誤らない
-        v = cut(y0, d.tab.top * ih - 0.6 * gap - y0, G / sg, d.staff.off);
-      on = readOnsets(v.bin, v.w, v.h, { top: 6 * G, gap: G, x0: Math.max(0, notes[0].x / W * v.w - G * 1.5), x1: end * v.w, y1: Math.min(v.h, 14.6 * G) }).map(o => ({ x: o.x / v.w, v: o.v }));
+        v = cut(y0, (d.tab ? Math.min(d.tab.top * ih - 0.6 * gap, y0 + 18 * sg) : y0 + 16 * sg) - y0, G / sg, d.staff.off), y1 = Math.min(v.h, 14.6 * G), x0 = Math.max(0, bars[0] * v.w);
+      const q = readOnsets(v.bin, v.w, v.h, { top: 6 * G, gap: G, x0: notes.length ? Math.max(0, notes[0].x / W * v.w - G * 1.5) : x0, x1: end * v.w, y1 });
+      on = q.map(o => ({ x: o.x / v.w, v: o.v })); headGap = G / v.w;
+      if (staffRead) {
+        const r = staffRead(v.bin, v.w, v.h, { top: 6 * G, gap: G, x0, x1: end * v.w, y1, loose: !!notes.length }, q.heads); key = r.key;
+        heads = r.heads.map(o => ({ x: +(o.x / v.w).toFixed(5), k: o.k, v: o.v, ...(o.a !== undefined ? { a: o.a } : {}), ...(o.tie ? { tie: 1 } : {}) }));
+        if (!notes.length) { // 五線だけの段は、白い符頭も含めて発音位置にする
+          on = []; heads.forEach(o => { const c = on[on.length - 1]; if (c && o.x - c.x < headGap * 1.3) c.v = c.v && o.v ? Math.min(c.v, o.v) : c.v || o.v; else on.push({ x: o.x, v: o.v }); });
+        }
+      }
     }
-    return { on, tabGap: gap / iw, notes: notes.map(n => ({ x: n.x / W, s: n.s, f: n.f, ...(n.p < 0.9 ? { q: 1 } : {}) })) };
+    return { on, heads, key, headGap, tabGap: gap ? gap / iw : 0, notes: notes.map(n => ({ x: n.x / W, s: n.s, f: n.f, ...(n.p < 0.9 ? { q: 1 } : {}) })) };
   }
 
   /* ===== リズム =====

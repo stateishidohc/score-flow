@@ -2,7 +2,7 @@
 (() => {
   const $ = id => document.getElementById(id);
   const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
-  const VER = 2; // 段と小節の読み取り方の版。古い曲には読み直しを案内する
+  const VER = 3; // 段と小節の読み取り方の版。古い曲には読み直しを案内する
   let song = null, sel = null, urls = [], addTo = null, busy = false, placing = false, armed = null;
 
   let tt; const toast = (m, ms = 3500) => { $("toast").textContent = m; $("toast").hidden = false; clearTimeout(tt); tt = setTimeout(() => $("toast").hidden = true, ms); };
@@ -184,7 +184,7 @@
     toast(warnings[0] || `「${MARKS[t][1]}」を置きました。演奏順: ${order.map(r => `${r.from}〜${r.to}`).join(" → ")}`, 5000);
   }
 
-  const fill = () => { $("title").value = song.title; $("beats").value = song.beats + (song.compound ? "c" : ""); $("count").value = song.count; $("metro").value = song.metro; };
+  const fill = () => { $("title").value = song.title; $("beats").value = song.beats + (song.compound ? "c" : ""); $("count").value = song.count; $("lead").value = song.lead === undefined ? 5 : song.lead; $("metro").value = song.metro; };
   // 以前に読み取った曲には、手で直した音を残したまま五線譜の情報だけを足す
   async function upgrade(s) {
     const old = s.systems.filter(v => v.notes && !v.on); if (!old.length) return false;
@@ -207,7 +207,7 @@
       nodes.push(d);
     }
     $("pages").replaceChildren(...nodes); drawSystems(); side();
-    if (s.ver !== VER && s.systems.length) toast("段と小節の読み取りを改良しました。メニューの「段と小節をすべて読み直す」を押すと、この曲にも反映されます", 9000);
+    if (s.ver !== VER && s.systems.length) toast("お手本の音を五線譜から読むように改良しました。メニューの「段と小節をすべて読み直す」を押すと、この曲にも反映されます", 9000);
   }
 
   function sortSystems() {
@@ -298,7 +298,7 @@
     return run("この段を読み直しています", async () => {
       const blob = await readPage(s), d = await Importer.detect(blob, s), a = s.bars[0], b = s.bars[s.bars.length - 1]; let n = 0;
       if (d) { s.bars = [a, ...d.bars.slice(1, -1).filter(x => x > a + 0.015 && x < b - 0.015), b]; }
-      if (had) { const r = (await Importer.readNotes(blob, song.pages.find(p => p.id === s.page), [s]))[0]; if (r && r.notes.length) { Object.assign(s, r); n = r.notes.length; } else { delete s.notes; delete s.on; } }
+      if (had) { const r = (await Importer.readNotes(blob, song.pages.find(p => p.id === s.page), [s]))[0]; if (r) { take(s, r); Staff.fuse([s], song.tuning || "標準"); } if (r && s.notes.length) { n = s.notes.length; } else { delete s.notes; delete s.on; } }
       changed(); toast(!d ? "この範囲では譜表の線が見つかりませんでした。上下の端を広げるか、小節線を手で足してください" : `${s.bars.length - 1}小節${had ? `・${n}音` : ""}を読み取りました`, 6000);
     });
   };
@@ -333,7 +333,7 @@
     $("odd").replaceChildren(...song.barBeats.map((b, i) => el("li", {}, "小節", num(b.bar, "小節番号", v => b.bar = v), "は", num(b.beats, "拍数", v => b.beats = v, 1, 16), "拍",
       el("button", { textContent: "消す", onclick: () => { song.barBeats.splice(i, 1); side(); save(); } }))));
     const all = song.systems.flatMap(v => v.notes || []), doubt = all.filter(v => v.q).length;
-    $("n-read").textContent = all.length ? "読み取り直す" : "TAB譜から音を読み取る"; $("n-read").className = all.length ? "" : "primary"; $("n-read").disabled = !n;
+    $("n-read").textContent = all.length ? "読み取り直す" : "楽譜から音を読み取る"; $("n-read").className = all.length ? "" : "primary"; $("n-read").disabled = !n;
     $("n-edit").hidden = !all.length; $("n-info").textContent = all.length ? `${all.length}音${doubt ? `（うち要確認${doubt}音）` : ""}` : "";
     $("tuning").value = song.tuning || "標準"; $("capo").value = song.capo || 0;
     const { totalBeats } = Core.buildSteps(song), sec = Math.round(totalBeats * 60 / song.bpm);
@@ -351,6 +351,7 @@
     if (taps.length >= 3) setBpm(60000 * (taps.length - 1) / (t - taps[0])); else toast("拍に合わせて続けてタップしてください", 1500);
   };
   $("beats").onchange = e => { const v = e.target.value; Player.change(() => { song.beatSeen = true; song.beats = parseInt(v, 10); song.compound = v.endsWith("c"); }); side(); save(); };
+  $("lead").onchange = e => { song.lead = +e.target.value; save(); };
   $("count").onchange = e => { song.count = +e.target.value; save(); };
   $("metro").onchange = e => { song.metro = e.target.value; save(); };
   $("odd-add").onclick = () => { song.barBeats.push({ bar: 1, beats: 1 }); side(); save(); };
@@ -359,25 +360,29 @@
   $("raj").onchange = e => { song.repeatAfterJump = e.target.checked; side(); save(); };
 
   /* ----- お手本の演奏 ----- */
+  const take = (v, r) => { Object.assign(v, { notes: r.notes, on: r.on, tabGap: r.tabGap, heads: r.heads, key: r.key, headGap: r.headGap }); if (r.notes.length) delete v.so; else v.so = 1; }; // so: 五線だけの段
   async function readNotes(s) {
     let count = 0;
-    await run("TAB譜を読み取っています", async () => {
+    await run("楽譜の音を読み取っています", async () => {
       const got = new Map();
       for (let i = 0; i < s.pages.length; i++) {
-        toast(`TAB譜を読み取っています（${i + 1}/${s.pages.length}ページ）`, 1e6);
+        toast(`楽譜の音を読み取っています（${i + 1}/${s.pages.length}ページ）`, 1e6);
         const mine = s.systems.filter(v => v.page === s.pages[i].id); if (!mine.length) continue;
         (await Importer.readNotes((await Store.page(s.pages[i].id)).blob, s.pages[i], mine)).forEach((r, k) => got.set(mine[k], r));
       }
       let miss = 0;
-      s.systems.forEach(v => { const r = got.get(v); if (r && r.notes.length) { v.notes = r.notes; v.on = r.on; v.tabGap = r.tabGap; count += r.notes.length; } else { miss++; } });
-      if (!count) return toast("TAB譜（6本線）の数字が見つかりませんでした。五線譜だけの楽譜からは演奏できません", 7000);
+      const old = s.systems.map(v => v.notes), hit = s.systems.filter(v => got.get(v)); hit.forEach(v => take(v, got.get(v)));
+      // 五線譜を主にして音を決め、チューニングも突き止める(自分で選んであればそれに従う)
+      const fu = Staff.fuse(hit, s.tuning), tuned = fu && !s.tuning && fu.tuning !== "標準" ? fu.tuning : ""; if (tuned) s.tuning = tuned;
+      s.systems.forEach((v, i) => { const n = got.get(v) ? v.notes.length : 0; if (n) count += n; else { miss++; if (old[i]) v.notes = old[i]; else delete v.notes; } });
+      if (!count) return toast("音符もTAB譜の数字も見つかりませんでした。段の範囲が合っているか確かめてください", 7000);
       // はじめて読み取ったときだけ、拍数も五線譜から推測する
       let beat = 0;
       if (!s.beatSeen) { s.beatSeen = true; if (s.beats === 4 && !s.compound) { beat = Tab.guessBeats(Core.listBars(s.systems).map(b => (s.systems[b.sys].on || []).filter(o => Core.measureAt(s.systems[b.sys], o.x) === b.idx))); if (beat && beat !== 4) s.beats = beat; else beat = 0; } }
       if (s === song) fill();
       s.updated = Date.now(); await Store.saveSong(s);
       const q = s.systems.flatMap(v => v.notes || []).filter(v => v.q).length;
-      toast(`${count}音を読み取りました。${beat ? `1小節を${beat}拍にしました（違うときは「1小節の拍数」で直せます）。` : ""}${q ? `自信のない音が${q}個あります。` : ""}${miss ? `${miss}段では数字が見つかりませんでした。` : ""}`, 7000);
+      toast(`${count}音を読み取りました。${tuned ? `チューニングは「${tuned}」と判断しました（違うときは左のメニューで直せます）。` : ""}${beat ? `1小節を${beat}拍にしました（違うときは「1小節の拍数」で直せます）。` : ""}${q ? `自信のない音が${q}個あります。` : ""}${miss ? `${miss}段では音が見つかりませんでした。` : ""}`, 7000);
     });
     return count;
   }
@@ -387,7 +392,10 @@
   };
   $("tuning").replaceChildren(...Object.keys(Tab.TUNINGS).map(k => el("option", { value: k, textContent: k })));
   $("capo").replaceChildren(...Array.from({ length: 10 }, (_, i) => el("option", { value: i, textContent: i ? `${i}フレット` : "なし" })));
-  $("tuning").onchange = e => { Player.change(() => { song.tuning = e.target.value; }); save(); }; $("capo").onchange = e => { Player.change(() => { song.capo = +e.target.value; }); save(); };
+  $("tuning").onchange = e => { Player.change(() => {
+    const a = Tab.TUNINGS[song.tuning || "標準"], b = Tab.TUNINGS[e.target.value]; song.tuning = e.target.value;
+    song.systems.filter(v => v.so).forEach(v => (v.notes || []).forEach(n => { const m = a[n.s] + n.f; let s = n.s; while (s < 5 && m < b[s]) s++; if (m >= b[s]) { n.s = s; n.f = m - b[s]; } })); // 五線だけの段は、音の高さを変えない
+  }); save(); }; $("capo").onchange = e => { Player.change(() => { song.capo = +e.target.value; }); save(); };
 
   /* 音を直す画面(1小節ずつ) */
   const LEN = [[4, "4拍"], [3, "3拍"], [2, "2拍"], [1.5, "1拍半"], [1, "1拍"], [0.75, "3/4拍"], [2 / 3, "2/3拍（3連）"], [0.5, "半拍"], [1 / 3, "1/3拍（3連）"], [0.25, "1/4拍"], [1 / 6, "1/6拍"]];

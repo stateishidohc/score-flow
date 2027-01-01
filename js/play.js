@@ -2,9 +2,11 @@
 const Player = (() => {
   const $ = id => document.getElementById(id);
   const SWAP = 0.3; // 段の3割まで弾いたら、弾き終えた場所を先の段に差し替える
-  let song, steps, total, pages, slots, slotH, shown, playing, base, t0, raf, ac, nextClick, gate = 0, events = [], nextEv = 0, acOff = null, lock, opened = false, gen = 0;
+  let song, steps, total, pages, slots, slotH, shown, playing, base, t0, raf, ac, nextClick, gate = 0, events = [], nextEv = 0, acOff = null, lock, opened = false, gen = 0, starting = false;
   const mod = (a, n) => ((a % n) + n) % n;
   const now = () => performance.now() / 1000;
+  const lead = () => song.lead === undefined ? 5 : song.lead; // 構えるための準備(秒)。このあと拍のカウントに入る
+  const counts = () => (song.count || 1) * song.beats;
   const beatNow = () => playing ? base + (now() - t0) * song.bpm / 60 : base;
 
   async function open(s) {
@@ -80,7 +82,12 @@ const Player = (() => {
       }
     });
     const ci = $("count-in"); ci.hidden = !(playing && b < gate);
-    if (!ci.hidden) ci.textContent = mod(Math.floor(b - gate + 1e-6), song.beats) + 1;
+    if (!ci.hidden) {
+      const ready = gate - counts() - b, wait = ready > 1e-6; ci.classList.toggle("ready", wait);
+      const t = wait ? Math.ceil(ready * 60 / song.bpm) : mod(Math.floor(b - gate + 1e-6), song.beats) + 1, left = Math.ceil((gate - b) / song.beats - 1e-6);
+      const html = wait ? `<small>構えてください</small>${t}<small>このあと${counts()}拍数えて始まります</small>` : `<small>${left > 1 ? `あと${left}小節` : "次から弾きます"}</small>${t}`;
+      if (ci._h !== html) ci.innerHTML = ci._h = html;
+    }
     $("p-bar").firstElementChild.style.transform = `scaleX(${Math.min(1, beat / total)})`;
     $("p-pos").textContent = `小節 ${steps[L.step].measures[L.measure].num}`;
     $("p-bpm").textContent = song.bpm;
@@ -114,18 +121,22 @@ const Player = (() => {
       if (k >= total || (k >= gate && song.metro !== "on")) continue;
       const strong = k < gate ? mod(k - gate, song.beats) === 0 : steps[Core.locate(steps, k).step].measures.some(m => m.start === k);
       const t = when(k, b, spb), o = ac.createOscillator(), g = ac.createGain();
-      o.frequency.value = strong ? 1500 : 1000; g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+      o.frequency.value = strong ? 1500 : 1000; g.gain.setValueAtTime(k < gate ? 0.5 : 0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
       o.connect(g).connect(ac.destination); o.start(t); o.stop(t + 0.06);
     }
   }
 
-  function start() {
+  async function start() {
+    if (starting) return; starting = true; const my = gen;
     if (base >= total) base = 0;
     try { ac = Guitar.context(); Guitar.prepare(ac, events.flatMap(e => e.notes.map(n => n.midi))); } catch (e) { ac = null; }
+    // 音の準備が整ってから時計を進める(最初のカウントが鳴らないのを防ぐ)
+    if (ac && ac.state !== "running") await Promise.race([ac.resume().catch(() => {}), new Promise(r => setTimeout(r, 800))]);
+    starting = false; if (my !== gen || !opened) return;
     // 途中からの再開も小節の頭に戻り、カウントを入れて始める
     const L = Core.locate(steps, Math.max(0, base)), at = steps[L.step].measures[L.measure].start;
-    gate = at; base = at - (song.count || 1) * song.beats; // gate より前はカウント
-    rewind(at); acOff = null; playing = true; t0 = now(); nextClick = Math.ceil(base); keepAwake();
+    gate = at; base = at - counts() - lead() * song.bpm / 60; // gate より前は準備とカウント
+    rewind(at); acOff = null; playing = true; t0 = now(); nextClick = Math.ceil(at - counts()); keepAwake();
     cancelAnimationFrame(raf); loop();
   }
   function pause() { base = gate = Math.max(gate, beatNow()); playing = false; Guitar.stop(); update(); }
@@ -135,11 +146,11 @@ const Player = (() => {
   // 演奏画面のメニューで拍子やチューニングを変えたとき、弾いている小節を保ったまま作り直す
   function change(fn) {
     if (!opened) return fn();
-    const b = beatNow(), at = Math.max(gate, b), lead = playing && b < gate ? b - gate : 0, end = base >= total && !playing, L = Core.locate(steps, at), o = steps[L.step].measures[L.measure], f = (at - o.start) / o.beats;
+    const b = beatNow(), at = Math.max(gate, b), before = playing && b < gate ? b - gate : 0, end = base >= total && !playing, L = Core.locate(steps, at), o = steps[L.step].measures[L.measure], f = (at - o.start) / o.beats;
     fn();
     ({ steps, totalBeats: total } = Core.buildSteps(song)); events = Notes.events(song, steps);
     if (ac) Guitar.prepare(ac, events.flatMap(e => e.notes.map(n => n.midi)));
-    const m = steps[L.step].measures[L.measure]; gate = end ? total : m.start + f * m.beats; base = gate + lead; t0 = now(); nextClick = Math.ceil(base); rewind(gate); update();
+    const m = steps[L.step].measures[L.measure]; gate = end ? total : m.start + f * m.beats; base = gate + before; t0 = now(); nextClick = Math.ceil(Math.max(base, gate - counts())); rewind(gate); update();
   }
   const relayout = () => { if (opened) { layout(); update(); } };
 
