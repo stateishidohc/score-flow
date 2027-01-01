@@ -54,7 +54,7 @@ const Notes = {
   tol: s => (s.tabGap || 0.009) * 0.6,
   inBar: (s, i) => (s.notes || []).filter(n => n.x < s.bars[s.bars.length - 1] + 0.01 && Core.measureAt(s, n.x) === i),
   midi: (song, n) => (Tab.TUNINGS[song.tuning] || Tab.TUNINGS["標準"])[n.s] + n.f + (song.capo || 0),
-  bar(song, s, i, beats) { return Tab.measure(this.inBar(s, i), s.bars[i + 1], beats, this.tol(s)); },
+  bar(song, s, i, beats) { return Tab.measure(this.inBar(s, i), s.bars[i + 1], beats, this.tol(s), (s.on || []).filter(o => Core.measureAt(s, o.x) === i), song.compound); },
   events(song, steps) {
     const memo = new Map(), ev = [];
     steps.forEach(st => st.measures.forEach(m => {

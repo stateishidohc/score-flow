@@ -312,7 +312,7 @@
     return sys.map((s, i) => {
       let top = i ? cuts[i - 1] : s.t - edge, bottom = i < cuts.length ? cuts[i] : s.b + edge;
       top = Math.max(0, top, s.t - w * 0.13); bottom = Math.min(h, bottom, s.b + w * 0.1);
-      return { top: top / h, bottom: bottom / h, tab: tabOf(s.g), ...detectBars(bin, w, s.g) };
+      return { top: top / h, bottom: bottom / h, tab: tabOf(s.g), staff: s.g[0].n === 5 && s.g.length > 1 ? { top: s.g[0].top / h, bottom: s.g[0].bottom / h } : null, ...detectBars(bin, w, s.g) };
     });
   }
 

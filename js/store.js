@@ -75,19 +75,26 @@ const Importer = (() => {
     const res = systems.map(s => {
       const d = found.find(v => { const m = (v.tab.top + v.tab.bottom) / 2; return m > s.top && m < s.bottom; });
       if (!d) return null;
-      const gap = (d.tab.bottom - d.tab.top) * ih / 5, k = G / gap, c = canvas(iw * k, G * 11), x = c.getContext("2d", { willReadFrequently: true });
-      x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = "high";
-      x.drawImage(full, 0, d.tab.top * ih - 3 * gap, iw, 11 * gap, 0, 0, c.width, c.height);
-      const px = x.getImageData(0, 0, c.width, c.height).data, g = new Uint8Array(c.width * c.height);
-      for (let i = 0; i < g.length; i++) g[i] = (px[i * 4] * 77 + px[i * 4 + 1] * 150 + px[i * 4 + 2] * 29) >> 8;
-      const W = c.width, staff = { top: 3 * G, gap: G, x0: Math.max(0, Math.round(s.bars[0] * W)), x1: Math.min(W, Math.round(s.bars[s.bars.length - 1] * W)) };
-      let notes = Tab.readStaff(Core.binarize(g, W, c.height), W, c.height, staff).filter(n => n.p > 0.5);
+      // 線の間隔が20画素になるように切り出して二値化する
+      const cut = (y, hh, k) => {
+        const c = canvas(iw * k, hh * k), x = c.getContext("2d", { willReadFrequently: true }), w = c.width, h = c.height;
+        x.fillStyle = "#fff"; x.fillRect(0, 0, w, h); x.imageSmoothingQuality = "high"; x.drawImage(full, 0, y, iw, hh, 0, 0, w, h);
+        const px = x.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h);
+        for (let i = 0; i < g.length; i++) g[i] = (px[i * 4] * 77 + px[i * 4 + 1] * 150 + px[i * 4 + 2] * 29) >> 8;
+        c.width = c.height = 0; return { bin: Core.binarize(g, w, h), w, h };
+      };
+      const gap = (d.tab.bottom - d.tab.top) * ih / 5, k = G / gap, t = cut(d.tab.top * ih - 3 * gap, 11 * gap, k), W = t.w, staff = { top: 3 * G, gap: G, x0: Math.max(0, Math.round(s.bars[0] * W)), x1: Math.min(W, Math.round(s.bars[s.bars.length - 1] * W)) };
+      let notes = Tab.readStaff(t.bin, W, t.h, staff).filter(n => n.p > 0.5);
       if (meta.digits) { // PDFに文字が入っていれば、そちらが正確
-        const t = Tab.readText(meta.digits.map(q => ({ str: q.s, x: q.x * W, y: (q.y * ih - d.tab.top * ih) * k + 3 * G, h: q.h * ih * k })), staff);
-        if (t.length >= notes.length * 0.7) notes = t;
+        const tx = Tab.readText(meta.digits.map(q => ({ str: q.s, x: q.x * W, y: (q.y * ih - d.tab.top * ih) * k + 3 * G, h: q.h * ih * k })), staff);
+        if (tx.length >= notes.length * 0.7) notes = tx;
       }
-      c.width = c.height = 0;
-      return { tabGap: gap / iw, notes: notes.map(n => ({ x: n.x / W, s: n.s, f: n.f, ...(n.p < 0.9 ? { q: 1 } : {}) })) };
+      let on = [];
+      if (d.staff && notes.length) { // 五線譜から、音を出す位置と長さの手がかりを読む
+        const sg = (d.staff.bottom - d.staff.top) * ih / 4, y0 = d.staff.top * ih - 6 * sg, v = cut(y0, d.tab.top * ih - 0.6 * gap - y0, G / sg);
+        on = Tab.readOnsets(v.bin, v.w, v.h, { top: 6 * G, gap: G, x0: Math.max(0, notes[0].x / W * v.w - G * 1.5), x1: s.bars[s.bars.length - 1] * v.w, y1: v.h }).map(o => ({ x: o.x / v.w, v: o.v }));
+      }
+      return { on, tabGap: gap / iw, notes: notes.map(n => ({ x: n.x / W, s: n.s, f: n.f, ...(n.p < 0.9 ? { q: 1 } : {}) })) };
     });
     full.width = full.height = 0; return res;
   }

@@ -189,22 +189,117 @@
     return out.sort((p, q) => p.x - q.x);
   }
 
-  /* ===== リズム =====
-     notes: { x, s, f, d?(長さ), r?(小節頭の休み) } の x がほぼ同じものを1つの和音(列)にまとめる */
-  function columns(notes, tol) {
-    const cols = [];
-    [...notes].sort((a, b) => a.x - b.x).forEach(n => {
-      const c = cols[cols.length - 1];
-      if (c && n.x - c.x < tol && !c.notes.some(m => m.s === n.s)) { c.notes.push(n); c.x = c.notes.reduce((a, m) => a + m.x, 0) / c.notes.length; }
-      else cols.push({ x: n.x, notes: [n] });
+  /* ===== 五線譜: 音を出す位置と長さの手がかり =====
+     黒い符頭を探し、符尾・連桁・旗・付点から長さ(4分音符=1)を読む。音の高さは使わない。
+     staff: { top(第5線), gap, x0, x1, y1(この行より上だけを見る) } 返り値: [{ x, v(長さ。不明なら0) }] */
+  function readOnsets(bin, w, h, staff) {
+    const { top, gap: g, x0, x1 } = staff, at = (x, y) => x >= 0 && x < w && y >= 0 && y < h ? bin[y * w + x] : 0;
+    // 傾いた楕円がほぼ塗りつぶされている所 = 黒い符頭
+    const pts = [], ca = Math.cos(0.38), sa = Math.sin(0.38);
+    for (let y = -Math.ceil(g / 2); y <= g / 2; y++) for (let x = -Math.ceil(g * 0.6); x <= g * 0.6; x++) { const u = (x * ca - y * sa) / (g * 0.5), v = (x * sa + y * ca) / (g * 0.34); if (u * u + v * v <= 1) pts.push([x, y]); }
+    const cand = [], lim = pts.length * 0.06, yA = Math.max(0, Math.round(top - g * 5)), yB = Math.min(h - 1, Math.round(staff.y1));
+    for (let y = yA; y < yB; y++) for (let x = Math.round(x0); x < x1; x++) {
+      if (!bin[y * w + x]) continue;
+      let miss = 0; for (let k = 0; k < pts.length && miss <= lim; k++) if (!at(x + pts[k][0], y + pts[k][1])) miss++;
+      if (miss <= lim) cand.push({ x, y, miss });
+    }
+    cand.sort((p, q) => p.miss - q.miss);
+    const heads = [];
+    cand.forEach(c => { // 近い候補の平均を中心にする
+      const o = heads.find(v => Math.abs(v.x0 - c.x) < g * 0.75 && Math.abs(v.y0 - c.y) < g * 0.6);
+      if (o) { o.sx += c.x; o.sy += c.y; o.n++; } else heads.push({ x0: c.x, y0: c.y, sx: c.x, sy: c.y, n: 1 });
     });
-    return cols;
+    heads.forEach(o => { o.x = o.sx / o.n; o.y = o.sy / o.n; });
+    const wide = (o, dy) => { // 中心の少し上・下の行で、横に黒が続く長さ
+      const y = Math.round(o.y + dy * g); let a = Math.round(o.x), b = a; if (!at(a, y)) return 0;
+      while (at(a - 1, y) && o.x - a < g * 3) a--; while (at(b + 1, y) && b - o.x < g * 3) b++; return b - a;
+    };
+    const kept = heads.filter(o => { // 連桁と、太い縦線(終止線など)を除く
+      if (Math.min(wide(o, -0.2), wide(o, 0.2)) > g * 1.9) return false;
+      let c = 0; for (let y = Math.round(o.y - g * 1.4); y <= o.y + g * 1.4; y++) { let r = 0; for (let d = -0.3; d <= 0.31; d += 0.15) r += at(Math.round(o.x + d * g), y); if (r >= 4) c++; } return c < g * 2;
+    });
+
+    const stemOf = (o, dir) => { // dir: -1 上向き(右側), 1 下向き(左側)
+      let best = null;
+      for (let d = 0.3; d <= 0.95; d += 1 / g) {
+        const x = Math.round(o.x - dir * d * g); let y = Math.round(o.y + dir * g * 0.35), gap = 0, last = y;
+        while (gap <= 1 && Math.abs(y - o.y) < g * 9) { if (at(x, y)) { last = y; gap = 0; } else gap++; y += dir; }
+        const len = Math.abs(last - o.y); if (len >= g * 2.2 && (!best || len > best.len + 1)) best = { x, end: last, len };
+      }
+      return best;
+    };
+    const flags = (o, st, dir) => {
+      let most = 0;
+      for (const side of [-1, 1]) for (const off of [0.32, 0.5]) {
+        const x = Math.round(st.x + side * off * g), runs = []; let run = 0;
+        const stop = o.y + dir * g * 0.7, from = st.end + dir * g * 0.3;
+        for (let y = Math.round(from); dir < 0 ? y <= stop + 1 : y >= stop - 1; y -= dir) {
+          const nearHead = kept.some(q => q !== o && Math.abs(q.x - x) < g * 0.8 && Math.abs(q.y - y) < g * 0.65);
+          const on = !nearHead && at(x, y) && Math.abs(y - st.end) < g * 2.9;
+          if (on) run++; else { if (run) runs.push({ n: run, d: Math.abs(y + dir * run - st.end), m: y + dir * (run + 1) / 2 }); run = 0; }
+        }
+        let c = 0;
+        runs.forEach(r => { const t = r.n / g; if (t < 0.28 || (!c && r.d > g * (side > 0 ? 1.1 : 0.45))) return; 
+            // 太い塊は、横へ続いていれば重なった連桁、続いていなければ1本の旗
+            let beam = false; for (let d = -0.5; d <= 0.5; d += 0.1) if (at(Math.round(st.x + side * 1.45 * g), Math.round(r.m + d * g)) && at(Math.round(st.x + side * 1.2 * g), Math.round(r.m + d * g))) beam = true;
+            c += t < 0.95 || !beam ? 1 : t < 1.6 ? 2 : 3; });
+        most = Math.max(most, c);
+      }
+      return Math.min(3, most);
+    };
+    const dotted = o => {
+      for (let dx = 0.85; dx <= 1.75; dx += 1 / g) for (let dy = -0.65; dy <= 0.65; dy += 1 / g) {
+        const cx = o.x + dx * g, cy = o.y + dy * g; if (!at(Math.round(cx), Math.round(cy))) continue;
+        let inn = 0, ring = 0;
+        for (let k = 0; k < 12; k++) { const c = Math.cos(k * Math.PI / 6), s = Math.sin(k * Math.PI / 6); inn += at(Math.round(cx + c * g * 0.12), Math.round(cy + s * g * 0.12)); ring += at(Math.round(cx + c * g * 0.37), Math.round(cy + s * g * 0.37)); }
+        if (inn === 12 && ring <= 1) return true;
+      }
+      return false;
+    };
+    kept.forEach(o => {
+      const up = stemOf(o, -1), dn = stemOf(o, 1), vs = [];
+      [[up, -1], [dn, 1]].forEach(([st, dir]) => { if (st) vs.push([1, 0.5, 0.25, 0.125][flags(o, st, dir)]); });
+      o.v = vs.length ? Math.min(...vs) * (dotted(o) ? 1.5 : 1) : 0;
+    });
+    const out = [];
+    kept.sort((p, q) => p.x - q.x).forEach(o => { // 2度の和音などで左右にずれた符頭も1つにまとめる
+      const c = out[out.length - 1];
+      if (c && o.x - c.x < g * 1.3) { c.h.push(o); } else out.push({ x: o.x, h: [o] });
+    });
+    return out.map(c => { const v = c.h.filter(o => o.v).map(o => o.v), xs = c.h.map(o => o.x); return { x: (Math.min(...xs) + Math.max(...xs)) / 2, v: v.length ? Math.min(...v) : 0 }; });
   }
 
-  const U = 12, DUR = [3, 6, 9, 12, 18, 24, 36, 48, 4, 8]; // 1拍=12。4,8 は3連符
-  // 音符の間隔は長さの約0.6乗に比例して刷られる、という浄書の慣習を使って長さを推定する
-  function guess(xs, end, beats) {
+  /* ===== リズム =====
+     notes: { x, s, f, d?(長さ), r?(小節頭の休み) }。tol は線の間隔の0.6倍、on は五線譜の発音位置。
+     隣り合う弦の数字は、同時に鳴る音でも横にずらして刷られることがあるので1つの列にまとめる */
+  function columns(notes, tol, on) {
+    const gap = tol / 0.6, rest = [], cols = [], by = new Map(), firm = new Map();
+    const put = (n, o) => { if (!by.has(o)) by.set(o, []); by.get(o).push(n); };
+    const near = n => { let b = null; (on || []).forEach(o => { if (!b || Math.abs(o.x - n.x) < Math.abs(b.x - n.x)) b = o; }); return b; };
+    const free = (n, o) => !(by.get(o) || []).some(m => m.s === n.s);
+    notes.forEach(n => { const o = near(n); if (o && Math.abs(o.x - n.x) <= gap * 0.4 && free(n, o)) { firm.set(n, o); put(n, o); } });
+    notes.filter(n => !firm.has(n)).forEach(n => {
+      let b = null;
+      firm.forEach((o, m) => { const d = Math.abs(m.x - n.x); if (Math.abs(m.s - n.s) === 1 && d < gap * 1.2 && free(n, o) && (!b || d < b.d)) b = { o, d }; });
+      const o = near(n);
+      if (b) put(n, b.o); else if (o && Math.abs(o.x - n.x) < gap && free(n, o)) put(n, o); else rest.push(n);
+    });
+    by.forEach((ns, o) => cols.push({ x: o.x, v: o.v, notes: ns }));
+    const extra = [];
+    rest.sort((a, b) => a.x - b.x).forEach(n => {
+      const c = extra[extra.length - 1], d = c ? n.x - c.x : 0;
+      if (c && !c.notes.some(m => m.s === n.s) && (d < tol || (d < gap * 1.2 && c.notes.some(m => Math.abs(m.s - n.s) === 1)))) c.notes.push(n);
+      else extra.push({ x: n.x, v: 0, notes: [n] });
+    });
+    return cols.concat(extra).sort((a, b) => a.x - b.x);
+  }
+
+  // 1拍=12。compound は8分音符3つで1拍(6/8 など)
+  const U = 12, SIMPLE = [3, 6, 9, 12, 18, 24, 36, 48, 4, 8], COMPOUND = [2, 4, 6, 8, 12, 16, 20, 24, 36, 48];
+  // 音符の間隔は長さの約0.6乗に比例して刷られる、という浄書の慣習と、五線譜から読んだ長さ(ev)を合わせて推定する
+  function guess(xs, end, beats, ev, compound) {
     const n = xs.length, T = Math.round(beats * U); if (!n) return [];
+    const DUR = compound ? COMPOUND : SIMPLE, quarter = compound ? 8 : 12, seen = xs.map((_, i) => ev && ev[i] ? ev[i] * quarter : 0);
     const gaps = xs.map((x, i) => Math.max(1e-6, (i + 1 < n ? xs[i + 1] : end) - x));
     const mean = gaps.reduce((a, b) => a + b, 0) / n;
     const lg = gaps.map(Math.log), ld = DUR.map(d => 0.6 * Math.log(d)), K = DUR.length, S = (T + 1) * K;
@@ -218,14 +313,20 @@
           if (cost[st] === Infinity) continue;
           const pos = Math.floor(st / K), last = st % K, q = pos % U;
           for (let k = 0; k < K; k++) {
-            const d = DUR[k], end_ = pos + d, tri = k > 7;
-            if (end_ > T || (i === n - 1 && end_ !== T) || (tri ? q % 4 : q % 3)) continue;
+            const d = DUR[k], end_ = pos + d, tri = !compound && k > 7;
+            if (end_ > T || (i === n - 1 && end_ !== T)) continue;
+            if (!compound && (tri ? q % 4 : q % 3)) continue;
             const r = lg[i] - lu - ld[k];
-            let c = cost[st] + r * r * (i === n - 1 ? 2 : 6) + (tri ? 0.05 : 0);
-            if (i && k !== last) c += 0.14; // 同じ長さが続きやすい
-            if (d >= U && q) c += 0.2;
-            if (d >= 6 && !tri && q % 6) c += 0.35;
-            if (d === 9 && q) c += 0.2;
+            let c = cost[st] + r * r * (i === n - 1 ? 1.5 : 6) + (tri ? 0.05 : 0);
+            if (seen[i]) { // 次の音までは、いちばん短い音符の長さと同じか、別の声部が入ってそれより短い
+              const t = seen[i];
+              if (Math.abs(t - d) > 0.6) c += tri && Math.abs(t * 2 / 3 - d) < 0.6 ? 0.15 : d < t ? 0.45 : 0.8;
+            } else if (i && k !== last) c += 0.14; // 同じ長さが続きやすい
+            if (compound) { if (d >= 8 && q % 4) c += 0.3; if (d >= U && q) c += 0.2; } else {
+              if (d >= U && q) c += 0.2;
+              if (d >= 6 && !tri && q % 6) c += 0.35;
+              if (d === 9 && q) c += 0.2;
+            }
             const to = end_ * K + k; if (c < next[to]) { next[to] = c; from[to] = st; }
           }
         }
@@ -237,14 +338,22 @@
         best = { c, ds };
       }
     }
-    return best ? best.ds : xs.map(() => beats / n); // 装飾音などで収まらないときは等分
+    if (!best) return xs.map(() => beats / n); // 装飾音などで収まらないときは等分
+    // 五線譜の長さの過半数が小節に収まらないときは、連桁などを読み落としたとみなして間隔だけで決める
+    const read = seen.filter(Boolean).length, off = seen.filter((t, i) => t && Math.abs(t - best.ds[i] * U) > 0.6).length;
+    return read && off * 2 > read ? guess(xs, end, beats, null, compound) : best.ds;
   }
 
   // 1小節分の発音。手で直した長さ(d)がそろっていればそれを使う
-  function measure(notes, end, beats, tol) {
-    const cols = columns(notes, tol), set = cols.length && cols.every(c => c.notes.some(n => n.d > 0));
-    const ds = set ? cols.map(c => c.notes.find(n => n.d > 0).d) : guess(cols.map(c => c.x), end, beats);
-    const rest = set && cols[0].notes.reduce((a, n) => Math.max(a, n.r || 0), 0) || 0;
+  function measure(notes, end, beats, tol, on, compound) {
+    let cols = columns(notes, tol, on); const set = cols.length && cols.every(c => c.notes.some(n => n.d > 0));
+    let ds, rest = 0;
+    if (set) { ds = cols.map(c => c.notes.find(n => n.d > 0).d); rest = cols[0].notes.reduce((a, n) => Math.max(a, n.r || 0), 0); } else if (cols.length) {
+      // 五線譜にだけある音符(タイの後ろなど)も拍を数えるために入れ、あとで前の音の長さに足す
+      const gap = tol / 0.6, ghost = (on || []).filter(o => o.v && !cols.some(c => Math.abs(c.x - o.x) < gap * 1.1)).map(o => ({ x: o.x, v: o.v, notes: null }));
+      const all = cols.concat(ghost).sort((a, b) => a.x - b.x), g = guess(all.map(c => c.x), end, beats, all.map(c => c.v), compound);
+      ds = []; cols = []; all.forEach((c, i) => { if (c.notes) { cols.push(c); ds.push(g[i]); } else if (ds.length) ds[ds.length - 1] += g[i]; else rest += g[i]; });
+    }
     let t = rest;
     cols.forEach((c, i) => { c.t = t; c.d = ds[i]; t += ds[i]; });
     return { cols, rest, total: t, set: !!set };
@@ -255,6 +364,6 @@
     "DADGAD": [62, 57, 55, 50, 45, 38], "オープンG": [62, 59, 55, 50, 43, 38], "オープンD": [62, 57, 54, 50, 45, 38],
   };
 
-  const api = { IN, glyphs, features, classify, setModel, decode, readStaff, readText, columns, guess, measure, TUNINGS };
+  const api = { IN, glyphs, features, classify, setModel, decode, readStaff, readText, readOnsets, columns, guess, measure, TUNINGS };
   if (typeof module !== "undefined") module.exports = api; else root.Tab = api;
 })(typeof self !== "undefined" ? self : this);

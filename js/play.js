@@ -131,7 +131,17 @@ const Player = (() => {
   function pause() { base = gate = Math.max(gate, beatNow()); playing = false; Guitar.stop(); update(); }
   function seek(b) { base = gate = Math.min(Math.max(0, b), total); t0 = now(); nextClick = Math.ceil(base); rewind(base); update(); }
   function move(d) { const L = Core.locate(steps, Math.max(gate, beatNow())); const k = Math.min(steps.length - 1, Math.max(0, L.step + d)); seek(steps[k].start); }
-  function tempo(d) { const b = beatNow(); song.bpm = Math.min(300, Math.max(20, song.bpm + d)); base = b; t0 = now(); Store.saveSong(song); update(); }
+  function tempo(v) { const b = beatNow(); song.bpm = Math.min(300, Math.max(20, v)); if (!opened) return; base = b; t0 = now(); update(); }
+  // 演奏画面のメニューで拍子やチューニングを変えたとき、弾いている小節を保ったまま作り直す
+  function change(fn) {
+    if (!opened) return fn();
+    const b = beatNow(), at = Math.max(gate, b), lead = playing && b < gate ? b - gate : 0, end = base >= total && !playing, L = Core.locate(steps, at), o = steps[L.step].measures[L.measure], f = (at - o.start) / o.beats;
+    fn();
+    ({ steps, totalBeats: total } = Core.buildSteps(song)); events = Notes.events(song, steps);
+    if (ac) Guitar.prepare(ac, events.flatMap(e => e.notes.map(n => n.midi)));
+    const m = steps[L.step].measures[L.measure]; gate = end ? total : m.start + f * m.beats; base = gate + lead; t0 = now(); nextClick = Math.ceil(base); rewind(gate); update();
+  }
+  const relayout = () => { if (opened) { layout(); update(); } };
 
   async function keepAwake() {
     try { if (opened && navigator.wakeLock && document.visibilityState === "visible" && (!lock || lock.released)) lock = await navigator.wakeLock.request("screen"); } catch (e) { /* 非対応・省電力時 */ }
@@ -150,7 +160,7 @@ const Player = (() => {
   $("p-go").onclick = () => playing ? pause() : start();
   $("p-top").onclick = () => { playing = false; seek(0); };
   $("p-prev").onclick = () => move(-1); $("p-next").onclick = () => move(1);
-  $("p-slow").onclick = () => tempo(-2); $("p-fast").onclick = () => tempo(2);
+  $("p-slow").onclick = () => App.setBpm(song.bpm - 2); $("p-fast").onclick = () => App.setBpm(song.bpm + 2);
   $("p-slots").onchange = e => { song.slots = +e.target.value; Store.saveSong(song); layout(); update(); };
   document.addEventListener("visibilitychange", () => { if (!opened) return; if (document.hidden) { if (playing) pause(); } else keepAwake(); });
   let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { if (opened) { layout(); update(); } }, 150); });
@@ -159,5 +169,5 @@ const Player = (() => {
     const f = { " ": () => playing ? pause() : start(), ArrowRight: () => move(1), ArrowDown: () => move(1), PageDown: () => move(1), ArrowLeft: () => move(-1), ArrowUp: () => move(-1), PageUp: () => move(-1) }[e.key];
     if (f) { e.preventDefault(); f(); }
   });
-  return { open, close, state: () => ({ beat: beatNow(), playing, slots, shown: shown && [...shown], steps, total }) };
+  return { open, close, tempo, change, relayout, state: () => ({ beat: beatNow(), playing, slots, shown: shown && [...shown], steps, total }) };
 })();

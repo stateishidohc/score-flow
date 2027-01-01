@@ -22,3 +22,25 @@ test("PDFの数字を弦に割り当てる", () => {
   const st = { top: 60, gap: 20, x0: 10, x1: 900 }, t = (str, x, y) => ({ str, x, y, h: 18 });
   assert.deepEqual(T.readText([t("12", 100, 61), t("3", 200, 158), t("7", 300, 20), t("45", 400, 60)], st).map(n => [n.s, n.f]), [[0, 12], [5, 3]]);
 });
+
+test("隣り合う弦の数字が横にずれていても同時に鳴らす", () => {
+  const tol = 0.006, gap = 0.01, n = (x, s, f) => ({ x, s, f });
+  assert.equal(T.columns([n(0.1, 4, 0), n(0.1085, 5, 3), n(0.2, 0, 1)], tol).length, 2); // 五線譜なし
+  const on = [{ x: 0.1, v: 0.25 }, { x: 0.116, v: 0.25 }];
+  // 五線譜あり: 次の音符のほうが近くても、隣の弦のずれなら前の和音に入れる
+  assert.deepEqual(T.columns([n(0.1, 4, 0), n(0.109, 5, 3), n(0.116, 0, 1)], tol, on).map(c => c.notes.length), [2, 1]);
+  // 別々の音符の真下にある数字は、隣の弦でも分ける
+  assert.equal(T.columns([n(0.1, 4, 0), n(0.111, 5, 3)], tol, [{ x: 0.1, v: 0.25 }, { x: 0.111, v: 0.25 }]).length, 2);
+});
+test("五線譜の長さを優先し、タイの後ろも数える", () => {
+  const n = (x, s) => ({ x, s, f: 0 }), ns = [n(0.1, 0), n(0.14, 1), n(0.17, 0), n(0.2, 1)];
+  const on = [{ x: 0.1, v: 1 }, { x: 0.14, v: 0.5 }, { x: 0.17, v: 0.5 }, { x: 0.2, v: 1 }, { x: 0.25, v: 1 }];
+  assert.deepEqual(T.measure(ns, 0.3, 4, 0.006, on).cols.map(c => c.t), [0, 1, 1.5, 2]);
+  const six = T.measure([0, 1, 2, 3, 4, 5].map(i => n(0.1 + i * 0.03, i % 3)), 0.28, 2, 0.006, [0, 1, 2, 3, 4, 5].map(i => ({ x: 0.1 + i * 0.03, v: 0.5 })), true);
+  assert.deepEqual(six.cols.map(c => +(c.t * 3).toFixed(2)), [0, 1, 2, 3, 4, 5]);
+});
+
+test("連桁を読み落として全部4分音符に見えても、等間隔なら8分音符にする", () => {
+  const xs = [0, 1, 2, 3, 4, 5, 6, 7], ns = xs.map(i => ({ x: 0.1 + i * 0.02, s: i % 6, f: 0 }));
+  assert.deepEqual(T.measure(ns, 0.27, 4, 0.006, ns.map(n => ({ x: n.x, v: 1 }))).cols.map(c => c.t), xs.map(i => i / 2));
+});

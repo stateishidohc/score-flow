@@ -5,7 +5,22 @@
   let song = null, sel = null, urls = [], addTo = null, busy = false, placing = false, armed = null;
 
   let tt; const toast = (m, ms = 3500) => { $("toast").textContent = m; $("toast").hidden = false; clearTimeout(tt); tt = setTimeout(() => $("toast").hidden = true, ms); };
-  const show = v => ["v-list", "v-edit", "v-notes", "v-play"].forEach(i => $(i).hidden = i !== v);
+  const show = v => {
+    ["v-list", "v-edit", "v-notes", "v-play"].forEach(i => $(i).hidden = i !== v);
+    (v === "v-play" ? $("p-body") : document.querySelector(".edit")).prepend($("menu")); menu();
+  };
+  // 左メニューの開閉。編集画面と演奏画面で別々に覚える
+  const shut = {};
+  const menuKey = () => $("v-play").hidden ? "edit" : "play";
+  function menu(toggle) {
+    const k = menuKey();
+    if (!(k in shut)) { let v = null; try { v = localStorage.getItem("menu-" + k); } catch (e) { /* 保存不可 */ } shut[k] = v ? v === "shut" : k === "play" && innerWidth <= 950; }
+    if (toggle) { shut[k] = !shut[k]; try { localStorage.setItem("menu-" + k, shut[k] ? "shut" : "open"); } catch (e) { /* 保存不可 */ } }
+    (k === "play" ? $("p-body") : document.querySelector(".edit")).classList.toggle("shut", shut[k]);
+    document.querySelectorAll("[data-menu]").forEach(b => b.setAttribute("aria-expanded", !shut[k]));
+    if (toggle) Player.relayout();
+  }
+  document.querySelectorAll("[data-menu]").forEach(b => b.onclick = () => menu(true));
   const fail = e => { console.error(e); toast(e && e.name === "QuotaExceededError" ? "端末の空き容量が足りません" : "うまくいきませんでした: " + (e && e.message || e), 6000); };
   const save = () => { song.updated = Date.now(); return Store.saveSong(song).catch(fail); };
   const total = s => Core.listBars(s.systems).length;
@@ -168,9 +183,20 @@
     toast(warnings[0] || `「${MARKS[t][1]}」を置きました。演奏順: ${order.map(r => `${r.from}〜${r.to}`).join(" → ")}`, 5000);
   }
 
+  const fill = () => { $("title").value = song.title; $("beats").value = song.beats + (song.compound ? "c" : ""); $("count").value = song.count; $("metro").value = song.metro; };
+  // 以前に読み取った曲には、手で直した音を残したまま五線譜の情報だけを足す
+  async function upgrade(s) {
+    const old = s.systems.filter(v => v.notes && !v.on); if (!old.length) return false;
+    try {
+      for (const p of s.pages) { const mine = old.filter(v => v.page === p.id); if (mine.length) (await Importer.readNotes((await Store.page(p.id)).blob, p, mine)).forEach((r, i) => { mine[i].on = r ? r.on : []; }); }
+    } catch (e) { console.error(e); return false; }
+    return true;
+  }
+
   async function edit(s) {
     song = s; sel = null; place(false); show("v-edit"); $("sysbar").hidden = true; $("manual").open = !!(s.order && s.order.length);
-    $("title").value = s.title; $("beats").value = s.beats; $("count").value = s.count; $("metro").value = s.metro;
+    fill();
+    if (await upgrade(s)) save();
     urls.forEach(URL.revokeObjectURL); urls = [];
     const nodes = [];
     for (const p of s.pages) {
@@ -271,7 +297,7 @@
     $("play").disabled = !n;
   }
   $("title").onchange = e => { song.title = e.target.value.trim() || "新しい曲"; e.target.value = song.title; save(); };
-  const setBpm = v => { song.bpm = Math.min(300, Math.max(20, Math.round(v) || song.bpm)); side(); save(); };
+  const setBpm = v => { v = Math.min(300, Math.max(20, Math.round(v) || song.bpm)); if ($("v-play").hidden) song.bpm = v; else Player.tempo(v); side(); save(); };
   $("bpm").onchange = e => setBpm(+e.target.value);
   document.querySelectorAll("[data-bpm]").forEach(b => b.onclick = () => setBpm(song.bpm + +b.dataset.bpm));
   let taps = [];
@@ -280,7 +306,7 @@
     taps.push(t); if (taps.length > 8) taps.shift();
     if (taps.length >= 3) setBpm(60000 * (taps.length - 1) / (t - taps[0])); else toast("拍に合わせて続けてタップしてください", 1500);
   };
-  $("beats").onchange = e => { song.beats = +e.target.value; side(); save(); };
+  $("beats").onchange = e => { const v = e.target.value; Player.change(() => { song.beats = parseInt(v, 10); song.compound = v.endsWith("c"); }); side(); save(); };
   $("count").onchange = e => { song.count = +e.target.value; save(); };
   $("metro").onchange = e => { song.metro = e.target.value; save(); };
   $("odd-add").onclick = () => { song.barBeats.push({ bar: 1, beats: 1 }); side(); save(); };
@@ -299,7 +325,7 @@
         (await Importer.readNotes((await Store.page(s.pages[i].id)).blob, s.pages[i], mine)).forEach((r, k) => got.set(mine[k], r));
       }
       let miss = 0;
-      s.systems.forEach(v => { const r = got.get(v); if (r && r.notes.length) { v.notes = r.notes; v.tabGap = r.tabGap; count += r.notes.length; } else { miss++; } });
+      s.systems.forEach(v => { const r = got.get(v); if (r && r.notes.length) { v.notes = r.notes; v.on = r.on; v.tabGap = r.tabGap; count += r.notes.length; } else { miss++; } });
       if (!count) return toast("TAB譜（6本線）の数字が見つかりませんでした。五線譜だけの楽譜からは演奏できません", 7000);
       s.updated = Date.now(); await Store.saveSong(s);
       const q = s.systems.flatMap(v => v.notes || []).filter(v => v.q).length;
@@ -313,10 +339,10 @@
   };
   $("tuning").replaceChildren(...Object.keys(Tab.TUNINGS).map(k => el("option", { value: k, textContent: k })));
   $("capo").replaceChildren(...Array.from({ length: 10 }, (_, i) => el("option", { value: i, textContent: i ? `${i}フレット` : "なし" })));
-  $("tuning").onchange = e => { song.tuning = e.target.value; save(); }; $("capo").onchange = e => { song.capo = +e.target.value; save(); };
+  $("tuning").onchange = e => { Player.change(() => { song.tuning = e.target.value; }); save(); }; $("capo").onchange = e => { Player.change(() => { song.capo = +e.target.value; }); save(); };
 
   /* 音を直す画面(1小節ずつ) */
-  const LEN = [[4, "4拍"], [3, "3拍"], [2, "2拍"], [1.5, "1拍半"], [1, "1拍"], [0.75, "3/4拍"], [2 / 3, "2/3拍（3連）"], [0.5, "半拍"], [1 / 3, "1/3拍（3連）"], [0.25, "1/4拍"]];
+  const LEN = [[4, "4拍"], [3, "3拍"], [2, "2拍"], [1.5, "1拍半"], [1, "1拍"], [0.75, "3/4拍"], [2 / 3, "2/3拍（3連）"], [0.5, "半拍"], [1 / 3, "1/3拍（3連）"], [0.25, "1/4拍"], [1 / 6, "1/6拍"]];
   let bar = 1, note = null, img = null;
   const beatsOf = n => { const b = song.barBeats.filter(v => v.bar === n).pop(); return b ? b.beats : song.beats; };
   const here = () => { const b = Core.listBars(song.systems)[bar - 1], s = song.systems[b.sys]; return { s, i: b.idx, ...Notes.bar(song, s, b.idx, beatsOf(bar)) }; };
@@ -390,12 +416,13 @@
   let from = "v-edit";
   async function play(f) {
     if (!total(song)) return edit(song);
-    from = f; show("v-play"); try { await Player.open(song); } catch (e) { fail(e); leave(); }
+    from = f; fill(); side(); show("v-play"); try { if (await upgrade(song)) save(); await Player.open(song); } catch (e) { fail(e); leave(); }
   }
   const leave = () => { Player.close(); from === "v-list" ? list().catch(fail) : (show("v-edit"), side()); };
+  $("m-edit").onclick = () => { Player.close(); edit(song).catch(fail); };
   $("play").onclick = () => play("v-edit"); $("p-exit").onclick = leave;
 
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
-  window.App = { importFiles, restore, readNotes, toast }; // 動作確認用
+  window.App = { importFiles, restore, readNotes, toast, setBpm }; // 動作確認用
   list().catch(fail);
 })();

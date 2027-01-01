@@ -25,39 +25,43 @@
 </section>
 
 <section id="v-edit" class="view" hidden>
-  <header><button id="back">戻る</button><input id="title" aria-label="曲名"><button id="play" class="primary">演奏する</button></header>
+  <header><button id="back">戻る</button><button data-menu aria-expanded="true">メニュー</button><input id="title" aria-label="曲名"><button id="play" class="primary">演奏する</button></header>
   <div class="edit">
-    <aside>
+    <aside id="menu" aria-label="メニュー">
+      <div class="row po" id="menu-play"><button id="m-edit">編集画面を開く</button><button data-menu>閉じる</button></div>
       <fieldset><legend>テンポ</legend>
         <div class="row"><button data-bpm="-1" aria-label="遅く">−</button><input id="bpm" type="number" inputmode="numeric" min="20" max="300" aria-label="1分あたりの拍数"><button data-bpm="1" aria-label="速く">＋</button><button id="tap">タップで測る</button></div>
-        <label>1小節の拍数 <select id="beats"><option value="2">2（2/4・6/8）</option><option value="3">3（3/4・9/8）</option><option value="4">4（4/4・12/8）</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select></label>
+        <label>1小節の拍数 <select id="beats"><option value="2">2（2/4・2/2）</option><option value="3">3（3/4）</option><option value="4">4（4/4）</option><option value="2c">2（6/8）</option><option value="3c">3（9/8）</option><option value="4c">4（12/8）</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select></label>
         <label>演奏前のカウント <select id="count"><option value="1">1小節</option><option value="2">2小節</option><option value="4">4小節</option></select></label>
         <label>メトロノーム <select id="metro"><option value="count">カウントだけ鳴らす</option><option value="on">ずっと鳴らす</option><option value="off">鳴らさない</option></select></label>
       </fieldset>
+      <fieldset class="po"><legend>表示</legend>
+        <label>一度に見せる段 <select id="p-slots"><option value="0">自動</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+      </fieldset>
       <fieldset><legend>演奏順</legend>
-        <p class="fine">繰り返しやD.C.・D.S.は、楽譜に書いてある記号を同じ小節に置くだけで設定できます。</p>
-        <button id="mk-open" class="primary">記号を置く</button>
+        <p class="fine eo">繰り返しやD.C.・D.S.は、楽譜に書いてある記号を同じ小節に置くだけで設定できます。</p>
+        <button id="mk-open" class="primary eo">記号を置く</button>
         <p id="summary" class="sum"></p>
         <ul id="warn"></ul>
         <label id="raj-l"><span>D.C.・D.S.で戻ったあとも繰り返す</span><input id="raj" type="checkbox"></label>
-        <details id="manual"><summary>区間を自分で指定する</summary>
+        <details id="manual" class="eo"><summary>区間を自分で指定する</summary>
           <p class="fine">特別な進み方をする曲のための設定です。指定すると、置いた記号は使われません。</p>
           <ol id="order"></ol>
           <div class="row"><button id="o-add">区間を足す</button><button id="o-reset">記号の順に戻す</button></div>
         </details>
       </fieldset>
       <fieldset><legend>お手本の演奏</legend>
-        <p class="fine">TAB譜の数字を読み取って、ギターの音で鳴らします。</p>
-        <div class="row"><button id="n-read"></button><button id="n-edit">音を確かめる・直す</button></div>
+        <p class="fine eo">TAB譜の数字を読み取って、ギターの音で鳴らします。五線譜があれば、音のタイミングと長さの参考にします。</p>
+        <div class="row eo"><button id="n-read"></button><button id="n-edit">音を確かめる・直す</button></div>
         <p id="n-info" class="sum"></p>
         <label>チューニング <select id="tuning"></select></label>
         <label>カポ <select id="capo"></select></label>
       </fieldset>
-      <fieldset><legend>拍数が違う小節</legend>
+      <fieldset class="eo"><legend>拍数が違う小節</legend>
         <p class="fine">弱起や、途中だけ2/4になる小節があれば登録します。</p>
         <ul id="odd"></ul><button id="odd-add">小節を足す</button>
       </fieldset>
-      <fieldset><legend>楽譜</legend>
+      <fieldset class="eo"><legend>楽譜</legend>
         <div class="row"><button id="pg-add">ページを足す</button><button id="del" class="danger">この曲を削除</button></div>
       </fieldset>
     </aside>
@@ -78,21 +82,20 @@
     <div id="e-view"><canvas id="e-img"></canvas><div id="e-tab"></div></div>
     <div id="e-note" class="row" hidden><span id="e-name"></span><button id="e-minus" aria-label="フレットを下げる">−</button><b id="e-fret"></b><button id="e-plus" aria-label="フレットを上げる">＋</button><button id="e-up">上の弦へ</button><button id="e-down">下の弦へ</button><button id="e-del" class="danger">この音を消す</button></div>
     <h2>音の長さ</h2>
-    <p class="fine">音符の間隔から推定した長さです。左から順に、合わないものを直してください。</p>
+    <p class="fine">五線譜の音符と、音符の間隔から推定した長さです。左から順に、合わないものを直してください。</p>
     <div id="e-len"></div><p id="e-sum" class="sum"></p><button id="e-auto">長さを推定に戻す</button>
   </main>
 </section>
 
 <section id="v-play" class="view" hidden>
-  <div id="stage"></div>
+  <div id="p-body"><div id="stage"></div></div>
   <div id="count-in" hidden aria-live="off"></div>
   <footer>
-    <button id="p-exit">終了</button><button id="p-top">最初から</button><button id="p-prev">前の段</button>
+    <button data-menu aria-expanded="false">メニュー</button><button id="p-exit">終了</button><button id="p-top">最初から</button><button id="p-prev">前の段</button>
     <button id="p-go" class="primary">スタート</button><button id="p-next">次の段</button>
     <span class="tempo"><button id="p-slow" aria-label="遅く">−</button><b id="p-bpm"></b><button id="p-fast" aria-label="速く">＋</button></span>
     <button id="p-snd" aria-pressed="false">お手本 切</button>
     <span id="p-pos"></span>
-    <label class="slots">表示 <select id="p-slots" aria-label="表示する段数"><option value="0">自動</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
   </footer>
   <div id="p-bar"><i></i></div>
 </section>
